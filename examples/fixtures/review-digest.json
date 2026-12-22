@@ -1,0 +1,5 @@
+{
+  "findings": ["A SQLite-backed queue is enough for a single-node service."],
+  "uncertainties": ["Heavy concurrent writers were not benchmarked."],
+  "citations": ["Summary", "https://huey.readthedocs.io/"]
+}
