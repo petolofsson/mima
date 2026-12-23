@@ -6,15 +6,15 @@ Even the worlds smartest man will be lost in a badly organized library.
 
 Imagine a library stripped of its catalog and shelf markers, where books are simply tucked wherever room can be found. Without an order to guide you back, a misplaced book isn't merely lost—it is gone for good.
 
-Mima as a project, grew out of an earlier project, with this very dilemma, I had collected **529 research
-documents**, roughly a total of million tokens. Our coding agent struggled to find
+Mima as a project was born out this very dilemma. In an earlier project I had collected **529 research
+documents**, a total of million tokens. The coding agent struggled to find
 earlier work. Sometimes it found two reports that contradicted each other.
 
 That raised a harder question. **Which advice did I actually follow, and why?**
 
 An agent could read every page and still miss the answer because I never wrote it down.
 
-Mima gives you and your coding agents a shared place to record those
+Mima now gives you and your coding agents a shared place to record those
 decisions. Months later, a new agent can pick up the work, see which
 decisions still apply and follow the evidence back to its source.
 
