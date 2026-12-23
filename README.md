@@ -20,22 +20,32 @@ decisions still apply and follow the evidence back to its source.
 
 [Install Mima, connect your agent and try the demo in SETUP.md](SETUP.md)
 
-## Record the decision and its limits
+## Why don’t we just retry?
 
-Imagine a bug report says that setting an import limit to zero skips every row.
-An agent proposes a one-line fix that would use the default limit instead.
+Imagine a coding agent picks up a ticket for your online shop.
 
-Here's what the team recorded in Mima.
+> Checkout in our webshop intermittently times out, interrupting the order
+> process and causing customers to abandon their purchases. Can we
+> automatically retry failed payment requests?
 
-| | Import limits |
-| --- | --- |
-| **Decision** | Use the project default when the limit is missing. An explicit zero imports no rows. |
-| **Why** | Clients send zero to validate a file without writing any data. |
-| **What we ruled out** | Treating zero as missing would turn a dry run into a real import. |
+The agent searches Mima and finds a decision your team made six months
+ago, after a customer was charged twice.
 
-Now the agent knows what to check. Does the importer still validate the
-file? Does it leave the database untouched? The answers determine whether
-there's a bug to fix.
+**Only retry a payment if the payment provider can recognize it as the
+same purchase.** A timeout means the shop stopped waiting for an answer.
+The payment may already have gone through.
+
+The decision links to the original incident and the provider’s
+documentation. This provider recognizes repeat requests by a unique
+reference called an *idempotency key*.
+
+The agent checks the checkout code. It generates a fresh key every time
+it sends a payment request. A simple retry would look like a second
+purchase.
+
+Now the agent knows what to change and how to test it. Reuse the same
+key for retries of that payment, simulate a lost reply and check that
+**two attempts result in one charge**.
 
 ## How a project keeps its history
 
