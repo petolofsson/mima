@@ -1,0 +1,84 @@
+name: macOS compatibility
+on:
+  push:
+    branches: [test/macos-compatibility]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            cpu: arm64
+            host: aarch64-apple-darwin
+          - runner: macos-15-intel
+            cpu: x86_64
+            host: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      MIMA_DB: ${{ github.workspace }}/target/unused.db
+      MIMA_NO_LISTEN: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check native machine and toolchain
+        run: |
+          sw_vers
+          uname -m
+          test "$(uname -m)" = "${{ matrix.cpu }}"
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc -vV | grep -Fx "host: ${{ matrix.host }}"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+          git rev-parse HEAD v2.0.0^{commit}
+      - name: Test current workspace with default features
+        run: cargo test --locked --workspace
+      - name: Test current workspace with all features
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --workspace --all-features
+      - name: Verify the hosted adapter with macOS curl on loopback
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p mima-core --lib hosted::tests::loopback_embedding_transport -- --ignored --exact
+      - name: Install current CLI with local embedding support
+        if: ${{ !cancelled() }}
+        run: |
+          cargo install --locked --path crates/mima-cli --bin mima --features local --root "$RUNNER_TEMP/current"
+          lipo -verify_arch ${{ matrix.cpu }} "$RUNNER_TEMP/current/bin/mima"
+          bash tests/install.sh "$RUNNER_TEMP/current/bin/mima"
+      - name: Check project scope, CLI and MCP retrieval
+        if: ${{ !cancelled() }}
+        run: python3 tests/mac_smoke.py "$RUNNER_TEMP/current/bin/mima" keyword
+      - name: Exercise the macOS pasteboard on the disposable runner
+        if: ${{ !cancelled() }}
+        run: python3 tests/mac_smoke.py "$RUNNER_TEMP/current/bin/mima" clipboard
+      - name: Run BGE locally with the official Apple Silicon runtime
+        if: ${{ !cancelled() && matrix.cpu == 'arm64' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bge"
+          cd "$RUNNER_TEMP/bge"
+          curl -q -fsSL --retry 3 -o runtime.tgz https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-osx-arm64-1.24.4.tgz
+          echo "93787795f47e1eee369182e43ed51b9e5da0878ab0346aecf4258979b8bba989  runtime.tgz" | shasum -a 256 -c -
+          tar xzf runtime.tgz
+          export ORT_DYLIB_PATH="$PWD/onnxruntime-osx-arm64-1.24.4/lib/libonnxruntime.dylib"
+          export MIMA_RS_MODEL="$PWD"
+          for name in tokenizer.json model_optimized.onnx; do
+            curl -q -fsSL --retry 3 -o "$name" "https://huggingface.co/Qdrant/bge-small-en-v1.5-onnx-Q/resolve/aa8f8b060edb00e03bfdd08813a2949946c8ba55/$name"
+          done
+          echo "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66  tokenizer.json" | shasum -a 256 -c -
+          echo "51f1bd0addd6e859e42c2c8021a5e5461385bb676a649f4b269aa445449f2431  model_optimized.onnx" | shasum -a 256 -c -
+          python3 "$GITHUB_WORKSPACE/tests/mac_smoke.py" "$RUNNER_TEMP/current/bin/mima" local
+      - name: Build and verify the published v2.0.0 source with default features
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir "$RUNNER_TEMP/release"
+          git archive v2.0.0 | tar -x -C "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          cargo install --locked --path crates/mima-cli --bin mima --root "$RUNNER_TEMP/published"
+          lipo -verify_arch ${{ matrix.cpu }} "$RUNNER_TEMP/published/bin/mima"
+          bash tests/install.sh "$RUNNER_TEMP/published/bin/mima"
+          python3 "$GITHUB_WORKSPACE/tests/mac_smoke.py" "$RUNNER_TEMP/published/bin/mima" keyword
