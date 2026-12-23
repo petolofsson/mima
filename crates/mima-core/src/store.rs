@@ -88,9 +88,9 @@ fn ensure_distinct(
             && bytes.len() == 4 * v.values.len()
         {
             let (mut dot, mut a, mut b) = (0., 0., 0.);
-            for (x, y) in v.values.iter().zip(bytes.chunks_exact(4)) {
+            for (x, y) in v.values.iter().zip(bytes.as_chunks::<4>().0) {
                 let x = f64::from(*x);
-                let y = f64::from(f32::from_le_bytes(y.try_into().unwrap()));
+                let y = f64::from(f32::from_le_bytes(*y));
                 dot += x * y;
                 a += x * x;
                 b += y * y;

@@ -264,8 +264,10 @@ fn rebuild_edges(
         .query_map(rusqlite::params![model, dim * 4], |r| {
             let bytes: Vec<u8> = r.get(4)?;
             let mut v: Vec<f64> = bytes
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b) as f64)
                 .collect();
             let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
             if norm > 0. {

@@ -238,8 +238,10 @@ fn scores(
             .as_blob()
             .map_err(|_| Error::Invalid("invalid stored vector".into()))?;
         let b = blob
-            .chunks_exact(4)
-            .map(|p| f32::from_ne_bytes([p[0], p[1], p[2], p[3]]) as f64);
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| f32::from_ne_bytes(*p) as f64);
         let dot = sum(b.clone().zip(&a).map(|(x, y)| x * y));
         let den = norm * sum(b.map(|x| x * x)).sqrt();
         if den == 0. || dot <= 0. {
