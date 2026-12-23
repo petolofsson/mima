@@ -1,0 +1,22 @@
+[package]
+name = "mima-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+serde_json.workspace = true
+serde.workspace = true
+base64 = "0.22"
+uuid = {version="1",features=["v4"]}
+mima-core = {path="../mima-core"}
+mima-mcp = {path="../mima-mcp"}
+clap = {version="4",features=["derive"]}
+[[bin]]
+name="mima-rs"
+path="src/main.rs"
+[features]
+local=["mima-core/local"]
+
+[[bin]]
+name="mima"
+path="src/public.rs"

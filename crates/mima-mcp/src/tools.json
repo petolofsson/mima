@@ -1,0 +1,365 @@
+[
+  {
+    "name": "mima_next",
+    "description": "List recorded decisions, unreviewed reports, awaiting requests, and the next step.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "type": "boolean",
+          "default": false,
+          "description": "Start with project counts, warnings and next action. Omit for full lists."
+        },
+        "project": {
+          "type": "string",
+          "description": "Project slug (default: detect from cwd)."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working directory of the git repo."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "mima_search",
+    "description": "Search decisions, findings, reports and requests. For project decisions use choices=true at limit 10. Read relevant decisions. Retry unresolved conditions at 30. Check decision_matches and source_matches even at zero hits. Read sources by report_id and offset.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Search keywords."
+        },
+        "choices": {
+          "type": "boolean",
+          "default": false,
+          "description": "One project's decision choices and up to three excerpts. Implies decision type. Superseded hits appear separately."
+        },
+        "compact": {
+          "type": "boolean",
+          "default": false,
+          "description": "Preview all hits. Use mima_read for deferred decision rationales."
+        },
+        "project": {
+          "type": "string",
+          "description": "Project slug (default: detect from cwd)."
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "general",
+            "all"
+          ]
+        },
+        "types": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "decision",
+              "finding",
+              "report"
+            ]
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working directory of the git repo."
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "mima_read",
+    "description": "Read a decision, report (paged via offset, or outline_only / section), request, implementation, or verification.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Record ID (dec_*, rep_*, req_*, imp_*, ver_*)."
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Character offset for report pages."
+        },
+        "outline_only": {
+          "type": "boolean",
+          "description": "Reports: return metadata and heading outline only."
+        },
+        "section": {
+          "type": "string",
+          "description": "Reports: return only the matching Markdown heading section."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working directory of the git repo."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "mima_ask",
+    "description": "Register a research brief, copy paste-ready prompt to clipboard, and start listener.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "description": "Research brief (first line is the question)."
+        },
+        "project": {
+          "type": "string",
+          "description": "Project slug (default: detect from cwd)."
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "general"
+          ]
+        },
+        "copy": {
+          "type": "boolean",
+          "description": "Copy prompt to clipboard (default: true)."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working directory of the git repo."
+        }
+      },
+      "required": [
+        "prompt"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "mima_wait",
+    "description": "Wait for a copied browser-AI answer to be imported (or import if already copied).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "description": "Optional req_* ID (default: any waiting)."
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Timeout in seconds (default: 1800)."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working directory of the git repo."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "mima_import",
+    "description": "Import a research answer directly into Mima (optionally with a courier draft digest).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string",
+          "description": "Full markdown/text of the answer."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Optional req_* ID (default: from Mima-Request line)."
+        },
+        "provider": {
+          "type": "string",
+          "description": "Provider label (e.g. 'gemini-web')."
+        },
+        "project": {
+          "type": "string",
+          "description": "Project slug for standalone reports."
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "general"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "description": "Optional draft 1-line summary."
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional draft tags."
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional draft findings."
+        },
+        "uncertainties": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional draft uncertainties."
+        },
+        "citations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional draft citations."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working directory of the git repo."
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "mima_decision",
+    "description": "Review a report, add a decision, record an implementation, or verify one.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "review",
+            "add",
+            "implement",
+            "verify"
+          ]
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working directory of the git repo."
+        },
+        "report_id": {
+          "type": "string",
+          "description": "For review: rep_* ID."
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "For review."
+        },
+        "uncertainties": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "For review."
+        },
+        "citations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "For review."
+        },
+        "summary": {
+          "type": "string",
+          "description": "For review: optional 1-line summary."
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "For review: optional tags."
+        },
+        "project": {
+          "type": "string",
+          "description": "For add: project slug (default: from cwd)."
+        },
+        "choice": {
+          "type": "string",
+          "description": "For add: '<subject>: <what was chosen>'."
+        },
+        "rationale": {
+          "type": "string",
+          "description": "For add: why it was chosen."
+        },
+        "rules_out": {
+          "type": "string",
+          "description": "For add: optional rejected approach or constraint."
+        },
+        "reports": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "For add: rep_* IDs."
+        },
+        "supersedes": {
+          "type": "string",
+          "description": "For add: dec_* ID or 'none'."
+        },
+        "decision_id": {
+          "type": "string",
+          "description": "For implement: dec_* ID."
+        },
+        "repo": {
+          "type": "string",
+          "description": "For implement: repo name."
+        },
+        "change_ref": {
+          "type": "string",
+          "description": "For implement: commit SHA, branch, or PR."
+        },
+        "implementation_id": {
+          "type": "string",
+          "description": "For verify: imp_* ID."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "fail",
+            "partial"
+          ],
+          "description": "For verify."
+        },
+        "notes": {
+          "type": "string",
+          "description": "For implement or verify."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

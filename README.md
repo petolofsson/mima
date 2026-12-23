@@ -2,13 +2,13 @@
 
 **Local decision memory for developers and coding agents.**
 
-Even the worlds smartest man will be lost in a badly organized library.
+Even the smartest reader can get lost in a disorganized library. Take away
+the catalog and the letters on the shelves, and a misplaced book might
+as well be gone.
 
-Imagine a library stripped of its catalog and shelf markers, where books are simply tucked wherever room can be found. Without an order to guide you back, a misplaced book isn't merely lost—it is gone for good.
-
-Mima as a project was born out this very dilemma. In an earlier project I had collected **529 research
-documents**, a total of million tokens. The coding agent struggled to find
-earlier work. Sometimes it found two reports that contradicted each other.
+I built Mima after collecting **529 research documents** in one project,
+roughly a million tokens. My coding agent struggled to find earlier work.
+Sometimes it found two reports that contradicted each other.
 
 That raised a harder question. **Which advice did I actually follow, and why?**
 
@@ -18,7 +18,11 @@ Mima now gives you and your coding agents a shared place to record those
 decisions. Months later, a new agent can pick up the work, see which
 decisions still apply and follow the evidence back to its source.
 
-[Install Mima, connect your agent and try the demo in SETUP.md](SETUP.md)
+**[Install Mima 2, connect your agent or upgrade from Python](SETUP.md)**
+
+Mima 2 runs in Rust and keeps your decisions in a local SQLite file.
+You can use the same library from a terminal or a coding agent without
+installing Python or signing up for a service.
 
 ## Why don’t we just retry?
 
@@ -95,9 +99,9 @@ Mima takes its name from Harry Martinson’s *Aniara*.
 and [Cognee](https://github.com/topoteretes/cognee) informed our checks for
 project boundaries and source references.
 
-Mima is open source under the [MIT License](https://github.com/petolofsson/mima/blob/v1.0.0/LICENSE).
+Mima is open source under the [MIT License](LICENSE).
 
 ## Benchmark
 
-See [how Mima compares with Graphiti, Cognee, Mem0, Hindsight and Markdown search](BENCHMARK.md)
+The December 2026 study used the Python implementation. See [how Mima compared with Graphiti, Cognee, Mem0, Hindsight and Markdown search](BENCHMARK.md)
 on finding the right decisions and getting a fix right on the first attempt.

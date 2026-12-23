@@ -1,0 +1,11 @@
+Start your reply by copying the next line exactly (not in a code block):
+Mima-Request-Start: {REQUEST}
+
+{PROMPT}
+
+Be concise: lead with the answer, skip filler and repetition, keep paragraphs short. Aim for under about 3,000 words unless the question truly needs more.
+
+End your reply with these three lines:
+Mima-Summary: <one sentence stating the conclusion itself, not the topic>
+Mima-Tags: <3-6 lowercase tags, comma-separated>
+Mima-Request-End: {REQUEST}

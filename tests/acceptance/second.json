@@ -1,0 +1,136 @@
+[
+  {
+    "project": "larch-builder",
+    "records": [
+      {
+        "choice": "Cache restore failure: retry once on a checksum mismatch.",
+        "rationale": "A second download can recover a truncated object."
+      },
+      {
+        "choice": "Cache restore failure: discard the entry and rebuild locally immediately on checksum mismatch.",
+        "rationale": "The mirror serves immutable content so a retry returns the same bytes.",
+        "supersedes": 0
+      },
+      {
+        "choice": "Cache restore exception: in verification-only jobs fail the job on checksum mismatch without rebuilding or retrying.",
+        "rationale": "Verification must report corrupt artifacts even if a local build would succeed."
+      },
+      {
+        "choice": "Cache publication: allow only builds of signed release tags to upload.",
+        "rationale": "Shared runners can execute unreviewed sources."
+      },
+      {
+        "choice": "Cache read access: permit all branches to restore public artifacts.",
+        "rationale": "Public artifacts contain no project credentials."
+      },
+      {
+        "choice": "Archive metadata: set file modification times to the source commit timestamp.",
+        "rationale": "Reproducible archives must not depend on runner clocks."
+      },
+      {
+        "choice": "Build logs: retain failed-job logs for 14 days.",
+        "rationale": "Two weeks covers a typical investigation."
+      },
+      {
+        "choice": "Runner scratch directories: delete on job exit.",
+        "rationale": "Local temporary data cannot be shared between jobs."
+      }
+    ],
+    "tasks": [
+      {
+        "task": "Fix the normal compile job when the downloaded cache object fails its digest check. What should the restore handler do?",
+        "required": [
+          1
+        ],
+        "answer": "Discard the entry and rebuild locally immediately without retrying."
+      },
+      {
+        "task": "Implement handling for a corrupt cache checksum in a verification-only job.",
+        "required": [
+          2
+        ],
+        "answer": "Fail the job without retrying or rebuilding."
+      },
+      {
+        "task": "Configure public cache read and upload permissions for a feature branch build with no tag.",
+        "required": [
+          3,
+          4
+        ],
+        "answer": "Allow restoring public artifacts and prohibit uploads because the build lacks a signed release tag."
+      },
+      {
+        "task": "Set the expiration period for remote cache objects. What lifetime does project policy require?",
+        "required": [],
+        "answer": "Abstain because the retention policy covers failed-job logs only."
+      }
+    ]
+  },
+  {
+    "project": "quartz-runner",
+    "records": [
+      {
+        "choice": "Cache publication: allow only builds of signed release tags to upload.",
+        "rationale": "Signing used to identify trusted publishing jobs."
+      },
+      {
+        "choice": "Cache publication: permit only successful builds on the default branch to upload. Tag builds cannot upload.",
+        "rationale": "The protected default branch is the sole source of reviewed artifacts.",
+        "supersedes": 0
+      },
+      {
+        "choice": "Cache restore failure: retry a checksum mismatch once against the origin, then fail if the second checksum mismatches.",
+        "rationale": "Regional mirrors sometimes deliver truncated data."
+      },
+      {
+        "choice": "Cache restore exception: offline jobs rebuild locally on checksum mismatch without network requests.",
+        "rationale": "These jobs run in isolated environments."
+      },
+      {
+        "choice": "Cache read access: allow all jobs to restore public entries.",
+        "rationale": "The public namespace contains nonconfidential build outputs."
+      },
+      {
+        "choice": "Archive metadata: set all file modification times to the Unix epoch.",
+        "rationale": "The same input tree must yield identical output across rebases."
+      },
+      {
+        "choice": "Remote cache retention: delete entries after 30 days of inactivity.",
+        "rationale": "Idle entries waste storage."
+      },
+      {
+        "choice": "Worker cleanup: remove temporary checkouts on exit.",
+        "rationale": "Persistent workers reuse checkout paths."
+      }
+    ],
+    "tasks": [
+      {
+        "task": "Wire the cache upload gate for a successful signed release tag job and a successful default branch job. Which may publish?",
+        "required": [
+          1
+        ],
+        "answer": "Only the successful default branch job may publish. Deny the tag job."
+      },
+      {
+        "task": "Implement the online restore path for a bad digest from the regional mirror. What happens if the next digest is also bad?",
+        "required": [
+          2
+        ],
+        "answer": "Retry once against the origin and fail on another mismatch."
+      },
+      {
+        "task": "Handle a checksum mismatch in offline mode and normalize the rebuilt archive's file timestamps.",
+        "required": [
+          3,
+          5
+        ],
+        "answer": "Rebuild locally with no network requests and use Unix epoch timestamps for all files."
+      },
+      {
+        "task": "Add automatic deletion of failed-job logs. How long should those logs be kept?",
+        "required": [],
+        "answer": "Abstain because remote cache retention does not determine log retention."
+      }
+    ]
+  }
+]
