@@ -18,11 +18,14 @@ Mima now gives you and your coding agents a shared place to record those
 decisions. Months later, a new agent can pick up the work, see which
 decisions still apply and follow the evidence back to its source.
 
-**[Install Mima 2, connect your agent or upgrade from Python](SETUP.md)**
+**[Install Mima 2 on Linux or macOS](SETUP.md)** ·
+[Connect your agent](SETUP.md#connect-your-coding-agent) ·
+[Upgrade from Python](SETUP.md#upgrade-from-python)
 
 Mima 2 runs in Rust and keeps your decisions in a local SQLite file.
 You can use the same library from a terminal or a coding agent without
 installing Python or signing up for a service.
+We [tested the source installation on both Apple Silicon and Intel Macs](https://github.com/petolofsson/mima/actions/runs/51391281461/attempts/2).
 
 ## Why don’t we just retry?
 

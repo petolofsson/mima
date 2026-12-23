@@ -1,4 +1,4 @@
-# Set up Mima 2 on Linux
+# Set up Mima 2 on Linux or macOS
 
 Use Mima to give your coding agent access to the decisions behind your code.
 [Install Mima](#install-from-source), [try a search](#try-a-search) in a temporary project, then
@@ -8,8 +8,18 @@ If you use the Python version of Mima, [back up your library before you upgrade]
 
 ## Before you begin
 
-Install Git, a C compiler for SQLite, and [stable Rust with Cargo](https://rustup.rs/).
-You can run Mima 2 without Python.
+You need Git, a C compiler to build SQLite, and
+[stable Rust with Cargo](https://rustup.rs/). You can run Mima 2 without Python.
+
+On **Linux**, install Git and a C compiler with your distribution's package manager.
+
+On **macOS**, Apple's [Command Line Tools for Xcode](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/)
+include Git and a C compiler. If you need the tools, open Terminal, run
+this command, and follow the prompts.
+
+```sh
+xcode-select --install
+```
 
 **Choose [local embeddings](#choose-an-embedding-provider) for everyday use.**
 An *embedding* helps Mima match related ideas even when the words differ.
@@ -139,12 +149,24 @@ mima library backup "$HOME/mima-before-embeddings.db"
 1. If you omitted `--features local` during installation, repeat the
    [Cargo install command](#install-from-source) with that option.
 
-1. Download [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases)
-   for Linux and extract it. Find the `libonnxruntime.so` file in the
-   extracted directory.
+1. Get ONNX Runtime for your computer. Keep the extracted files together
+   and find the library file for your system. On a Mac, choose **About This
+   Mac** from the Apple menu to check which processor you have.
+
+    | System | ONNX Runtime download | Library file |
+    | --- | --- | --- |
+    | Linux | [Linux archive for your processor](https://github.com/microsoft/onnxruntime/releases) | `lib/libonnxruntime.so` |
+    | Apple Silicon Mac | [Version 1.24.4 for arm64](https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-osx-arm64-1.24.4.tgz) | `lib/libonnxruntime.dylib` |
+    | Intel Mac | [Test script for archived Homebrew packages](https://github.com/petolofsson/mima/blob/e13b97fd92c461886a3f04759be1c06539c35723/tests/mac_intel_runtime.sh) | `lib/libonnxruntime.dylib` |
+
+    **On Intel Macs**, you need an x86_64 build and its dependencies.
+    To reproduce our setup, review the linked script and run it with Bash
+    in a new, empty directory. It downloads and verifies ONNX Runtime 1.24.4
+    and its dependencies. If you prefer to skip this step, use keyword
+    search or [hosted embeddings](#use-hosted-embeddings).
 
 1. Save `tokenizer.json` and `model_optimized.onnx` from
-   [Qdrant's BGE Small English model](https://huggingface.co/Qdrant/bge-small-en-v1.5-onnx-Q/tree/main)
+   [Qdrant's BGE Small English model](https://huggingface.co/Qdrant/bge-small-en-v1.5-onnx-Q/tree/aa8f8b060edb00e03bfdd08813a2949946c8ba55)
    together in one directory. Mima loads these files from disk. Use trusted
    sources and check the [tested versions](docs/compatibility.md#repeat-the-checks).
 
@@ -154,12 +176,28 @@ mima library backup "$HOME/mima-before-embeddings.db"
     ```sh
     export ORT_DYLIB_PATH="<runtime-file>"
     export MIMA_RS_MODEL="<model-directory>"
+    ```
+
+1. Rebuild the index.
+
+    On Linux and Apple Silicon Macs, run this command.
+
+    ```sh
     mima library reindex --all --provider local
     ```
 
-1. Look for `embedding_provider: local` in the output. Save both environment
-   variables in your shell configuration and set them in your agent's environment
-   so Mima can find the model in later sessions.
+    On Intel Macs using the archived packages, point Mima to the directory
+    containing the runtime's dependencies. Use this prefix whenever you run
+    Mima and set `DYLD_LIBRARY_PATH` to the same directory in your MCP
+    server's environment.
+
+    ```sh
+    DYLD_LIBRARY_PATH="$(dirname "$ORT_DYLIB_PATH")" mima library reindex --all --provider local
+    ```
+
+1. Look for `embedding_provider: local` in the output. Save `ORT_DYLIB_PATH`
+   and `MIMA_RS_MODEL` in your shell configuration and set them in your
+   agent's environment so Mima can find the model in later sessions.
 
 ### Use hosted embeddings
 
@@ -250,7 +288,10 @@ Use `mima_ask` to register a research question, `mima_import` to save a report,
 and `mima_wait` to wait for a marked reply. On supported desktops, a request
 can start a background clipboard listener even if you disable copying.
 Set `MIMA_NO_LISTEN=1` in both environments to disable automatic listening.
-Clipboard access requires a tool such as `wl-clipboard` or `xclip`.
+On Linux, install a clipboard tool such as `wl-clipboard` or `xclip`.
+On macOS, Mima uses the built-in `pbcopy` and `pbpaste` commands. If macOS
+asks for permission to paste, allow it or save the reply to a file and
+use `mima import`.
 
 Use `mima_decision` to review reports, record decisions, link changes, and
 record test results. Keep the `untrusted_evidence` labels. Avoid printing
@@ -259,9 +300,16 @@ For command options, run `mima decision --help`.
 
 ## Find your library
 
-On Linux, Mima stores the database at `~/.local/share/mima/mima.db` by default.
-It respects `XDG_DATA_HOME` and the previous installation name saved by older
-versions. To select a different file, set `MIMA_DB` or pass `--db <database-file>`
+Mima stores a new library in one of these locations by default.
+
+| System | Database path |
+| --- | --- |
+| Linux | `~/.local/share/mima/mima.db` |
+| macOS | `~/Library/Application Support/mima/mima.db` |
+
+On Linux, Mima uses `XDG_DATA_HOME` if you set it. On both systems, Mima
+respects the previous installation name saved by older versions.
+To select a different file, set `MIMA_DB` or pass `--db <database-file>`
 with the full path to the database. Keep it in a private directory outside Git.
 Use the actual file path. Mima refuses a symbolic link to the database.
 
@@ -320,6 +368,14 @@ If the original file is missing, validate the backup with
 `mima --db <backup-file> check --json` and use a fresh copy as your library.
 
 ## Development
+
+The [native Mac checks](https://github.com/petolofsson/mima/actions/runs/51391281461/attempts/2)
+covered Apple Silicon on macOS 26.7.3 and Intel on macOS 15.8.3. On both
+systems, we built `v2.0.0` with default features and verified CLI and MCP
+search, backup, and restore. We also tested local BGE embeddings and
+clipboard capture on the [test branch](https://github.com/petolofsson/mima/tree/e13b97fd92c461886a3f04759be1c06539c35723).
+That branch adjusts the `reject_lossy_project_roots` test because macOS can
+reject an invalid filename before the test calls Mima.
 
 Use `mima-rs` only with disposable databases. See the [native integration guide](docs/native.md)
 and [migration checks](docs/acceptance.md) for development and Python comparisons.
