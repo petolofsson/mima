@@ -130,9 +130,11 @@ enum Setup {
         #[command(subcommand)]
         cmd: Option<Project>,
     },
+    /// Add or update the short Mima instructions in an agent file.
     Agent {
         #[arg(long, default_value = "AGENTS.md")]
         file: PathBuf,
+        /// Show the full research and verification routine without editing the file.
         #[arg(long)]
         print: bool,
     },

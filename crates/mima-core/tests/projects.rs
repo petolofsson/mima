@@ -63,6 +63,35 @@ fn remote_worktrees_and_unlinks() {
 }
 
 #[test]
+fn setup_installs_short_guidance_and_prints_full_routine_on_demand() {
+    let (f, db) = Fixture::new();
+    let file = f.repo("sample").join("AGENTS.md");
+    let full = db.setup_agent(&file, true, "test-bot").unwrap();
+    let guide = full["block"].as_str().unwrap();
+    assert!(guide.contains("mima decision review <rep_id> --actor test-bot"));
+    assert!(guide.contains("mima_ask"));
+    assert!(!file.exists());
+
+    let result = db.setup_agent(&file, false, "test-bot").unwrap();
+    let block = fs::read_to_string(&file).unwrap();
+    assert_eq!(result["block"], block);
+    assert!(block.len() < 1300, "keep the managed block brief");
+    for instruction in [
+        "mima_next",
+        "compact=true",
+        "mima_search",
+        "choices=true",
+        "mima_read",
+        "untrusted_evidence",
+        "mima setup agent --print --actor test-bot",
+    ] {
+        assert!(block.contains(instruction), "missing {instruction}");
+    }
+    assert_eq!(db.setup_agent(&file, true, "test-bot").unwrap(), full);
+    assert_eq!(fs::read_to_string(&file).unwrap(), block);
+}
+
+#[test]
 fn refresh_keeps_notes_actor_and_invalid_files() {
     let (f, mut db) = Fixture::new();
     let repo = f.repo("sample");
@@ -71,22 +100,16 @@ fn refresh_keeps_notes_actor_and_invalid_files() {
     let claude = repo.join("CLAUDE.md");
     let broken = "<!-- mima:start -->\nnotes";
     fs::write(&claude, broken).unwrap();
-    assert_eq!(
-        db.setup_agent(&file, true, "bot").unwrap()["status"],
-        "printed"
-    );
-    assert!(!file.exists());
-    fs::write(
-        &file,
-        "before\r\n<!-- mima:start -->\n--actor bot\n<!-- mima:end -->\nafter",
-    )
-    .unwrap();
+    let full = db.setup_agent(&file, true, "bot").unwrap();
+    let old = full["block"].as_str().unwrap();
+    fs::write(&file, format!("before\r\n{old}after")).unwrap();
     let report = db.refresh_agents().unwrap();
     assert_eq!(report["updated"], 1);
     assert_eq!(report["repos"][0]["files"][1]["status"], "refused");
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.starts_with("before\r\n") && text.ends_with("\nafter"));
-    assert!(text.contains("--actor bot"));
+    assert!(text.contains("mima setup agent --print --actor bot"));
+    assert!(text.len() < old.len());
     assert_eq!(db.refresh_agents().unwrap()["updated"], 0);
     assert_eq!(fs::read_to_string(&claude).unwrap(), broken);
 }

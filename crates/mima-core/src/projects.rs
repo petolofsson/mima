@@ -371,7 +371,12 @@ fn target_file(file: &Path) -> Result<PathBuf> {
 
 impl Mima {
     pub fn setup_agent(&self, file: &Path, print_only: bool, actor: &str) -> Result<Value> {
-        let routine = include_str!("routine.txt").replace("{agent}", actor);
+        let routine = if print_only {
+            include_str!("routine.txt")
+        } else {
+            include_str!("compact.txt")
+        }
+        .replace("{agent}", actor);
         let block = format!("{START}\n{routine}{END}\n");
         if print_only {
             return Ok(

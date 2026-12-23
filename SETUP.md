@@ -249,9 +249,13 @@ Use the Mima CLI if MCP is unavailable.
 Record decisions and test results when authorized.
 ```
 
-To preview a longer routine that covers research and verification, run
-`mima setup agent --print`. If you prefer that version, run `mima setup agent`
-to add a managed section to `AGENTS.md`. Review the changes before committing.
+To read the full research and verification instructions without editing any
+files, run `mima setup agent --print`.
+
+If you prefer Mima to manage the instructions, run `mima setup agent` instead
+of pasting the rule above. The v2.0.0 release writes the full instructions.
+The development version writes a short section that tells your agent how to
+open the full instructions when needed. Review `AGENTS.md` before committing.
 
 ### Configure MCP
 
