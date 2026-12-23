@@ -225,7 +225,14 @@ fn reject_lossy_project_roots() {
     use std::os::unix::ffi::OsStrExt;
     let (s, mut db) = Scratch::new();
     let path = s.0.join(std::ffi::OsStr::from_bytes(b"x\xff"));
-    std::fs::create_dir_all(path.join(".git")).unwrap();
+    // A lossy conversion must never resolve to a different, valid repository.
+    let other = s.0.join("x\u{fffd}");
+    std::fs::create_dir_all(other.join(".git")).unwrap();
+    db.link(&other, "beta").unwrap();
+    if let Err(err) = std::fs::create_dir_all(path.join(".git")) {
+        // Some filesystems reject the invalid byte before Mima can see it.
+        assert_eq!(err.raw_os_error(), Some(libc::EILSEQ));
+    }
     assert!(db.link(&path, "alpha").is_err());
     assert!(db.resolve_project(&path).is_err());
 }

@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-26
             cpu: arm64
             host: aarch64-apple-darwin
           - runner: macos-15-intel
@@ -48,7 +48,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           cargo install --locked --path crates/mima-cli --bin mima --features local --root "$RUNNER_TEMP/current"
-          lipo -verify_arch ${{ matrix.cpu }} "$RUNNER_TEMP/current/bin/mima"
+          lipo "$RUNNER_TEMP/current/bin/mima" -verify_arch ${{ matrix.cpu }}
           bash tests/install.sh "$RUNNER_TEMP/current/bin/mima"
       - name: Check project scope, CLI and MCP retrieval
         if: ${{ !cancelled() }}
@@ -56,15 +56,20 @@ jobs:
       - name: Exercise the macOS pasteboard on the disposable runner
         if: ${{ !cancelled() }}
         run: python3 tests/mac_smoke.py "$RUNNER_TEMP/current/bin/mima" clipboard
-      - name: Run BGE locally with the official Apple Silicon runtime
-        if: ${{ !cancelled() && matrix.cpu == 'arm64' }}
+      - name: Run BGE with native ONNX Runtime 1.24.4
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p "$RUNNER_TEMP/bge"
           cd "$RUNNER_TEMP/bge"
-          curl -q -fsSL --retry 3 -o runtime.tgz https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-osx-arm64-1.24.4.tgz
-          echo "93787795f47e1eee369182e43ed51b9e5da0878ab0346aecf4258979b8bba989  runtime.tgz" | shasum -a 256 -c -
-          tar xzf runtime.tgz
-          export ORT_DYLIB_PATH="$PWD/onnxruntime-osx-arm64-1.24.4/lib/libonnxruntime.dylib"
+          if [[ "$(uname -m)" == x86_64 ]]; then
+            bash "$GITHUB_WORKSPACE/tests/mac_intel_runtime.sh"
+            export ORT_DYLIB_PATH="$PWD/lib/libonnxruntime.dylib"
+          else
+            curl -q -fsSL --retry 3 -o runtime.tgz https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-osx-arm64-1.24.4.tgz
+            echo "93787795f47e1eee369182e43ed51b9e5da0878ab0346aecf4258979b8bba989  runtime.tgz" | shasum -a 256 -c -
+            tar xzf runtime.tgz
+            export ORT_DYLIB_PATH="$PWD/onnxruntime-osx-arm64-1.24.4/lib/libonnxruntime.dylib"
+          fi
           export MIMA_RS_MODEL="$PWD"
           for name in tokenizer.json model_optimized.onnx; do
             curl -q -fsSL --retry 3 -o "$name" "https://huggingface.co/Qdrant/bge-small-en-v1.5-onnx-Q/resolve/aa8f8b060edb00e03bfdd08813a2949946c8ba55/$name"
@@ -79,6 +84,6 @@ jobs:
           git archive v2.0.0 | tar -x -C "$RUNNER_TEMP/release"
           cd "$RUNNER_TEMP/release"
           cargo install --locked --path crates/mima-cli --bin mima --root "$RUNNER_TEMP/published"
-          lipo -verify_arch ${{ matrix.cpu }} "$RUNNER_TEMP/published/bin/mima"
+          lipo "$RUNNER_TEMP/published/bin/mima" -verify_arch ${{ matrix.cpu }}
           bash tests/install.sh "$RUNNER_TEMP/published/bin/mima"
           python3 "$GITHUB_WORKSPACE/tests/mac_smoke.py" "$RUNNER_TEMP/published/bin/mima" keyword

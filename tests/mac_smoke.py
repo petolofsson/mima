@@ -23,6 +23,9 @@ with tempfile.TemporaryDirectory() as tmp:
     if mode == "local":
         for key in ("MIMA_RS_MODEL", "ORT_DYLIB_PATH"):
             env[key] = os.environ[key]
+        if sys.platform == "darwin" and os.uname().machine == "x86_64":
+            # Resolve Homebrew libraries only for the test executable.
+            env["DYLD_LIBRARY_PATH"] = str(Path(env["ORT_DYLIB_PATH"]).parent)
 
     def run(*args, request=None):
         proc = subprocess.run(
