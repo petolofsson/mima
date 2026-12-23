@@ -1,4 +1,4 @@
-//! Single-input adapters for explicitly selected embedding providers.
+//! Bounded batch adapters for explicitly selected embedding providers.
 use crate::{Error, Result, Vector};
 use serde_json::{Value, json};
 use std::{
@@ -6,14 +6,33 @@ use std::{
     process::{Command, Stdio},
 };
 
+// Keep even full-width Gemini vectors within a bounded response.
+pub(super) const BATCH_SIZE: usize = 32;
+
+pub(super) fn clip(text: &str) -> &str {
+    if text.len() <= 4000 {
+        return text;
+    }
+    match text.char_indices().nth(4000) {
+        Some((offset, _)) => &text[..offset],
+        None => text,
+    }
+}
+
 struct Request {
+    timeout: u8,
+    max_bytes: usize,
     url: String,
     auth: Option<String>,
     body: Value,
     model: String,
 }
 
-fn request(provider: &str, text: &str, env: impl Fn(&str) -> Option<String>) -> Result<Request> {
+fn request(
+    provider: &str,
+    texts: &[&str],
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<Request> {
     let get = |key: &str| {
         env(key)
             .map(|s| s.trim().to_owned())
@@ -27,15 +46,34 @@ fn request(provider: &str, text: &str, env: impl Fn(&str) -> Option<String>) -> 
             "embeddings disabled or provider conflict".into(),
         ));
     }
-    let text: String = text.chars().take(4000).collect();
+    if !(1..=BATCH_SIZE).contains(&texts.len()) {
+        return Err(Error::Invalid("invalid embedding batch size".into()));
+    }
+    let texts: Vec<_> = texts.iter().map(|text| clip(text)).collect();
+    let max_bytes = if texts.len() > 1 {
+        4 * 1024 * 1024
+    } else {
+        1024 * 1024
+    };
     if provider == "gemini" {
         let model = get("MIMA_GEMINI_EMBED_MODEL").unwrap_or_else(|| "gemini-embedding-001".into());
+        let requests: Vec<_> = texts
+            .iter()
+            .map(|text| {
+                json!({
+                    "model": format!("models/{model}"),
+                    "content": {"parts":[{"text":text}]}
+                })
+            })
+            .collect();
         return Ok(Request {
+            timeout: if texts.len() > 1 { 15 } else { 4 },
+            max_bytes,
             url: format!(
                 "https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents"
             ),
             auth: Some(format!("x-goog-api-key: {}", required("GEMINI_API_KEY")?)),
-            body: json!({"requests":[{"model":format!("models/{model}"),"content":{"parts":[{"text":text}]}}]}),
+            body: json!({"requests":requests}),
             model,
         });
     }
@@ -55,9 +93,11 @@ fn request(provider: &str, text: &str, env: impl Fn(&str) -> Option<String>) -> 
     };
     let model = get("MIMA_EMBED_MODEL").unwrap_or_else(|| default_model.into());
     Ok(Request {
+        timeout: 4,
+        max_bytes,
         url,
         auth: key.map(|k| format!("Authorization: Bearer {k}")),
-        body: json!({"model":model,"input":[text]}),
+        body: json!({"model":model,"input":texts}),
         model,
     })
 }
@@ -105,9 +145,9 @@ impl Request {
                 "--proto",
                 "=http,https",
                 "--max-time",
-                "4",
+                &self.timeout.to_string(),
                 "--max-filesize",
-                "1048576",
+                &self.max_bytes.to_string(),
                 "--write-out",
                 "%{response_code}",
                 "--config",
@@ -124,26 +164,61 @@ impl Request {
             .ok_or_else(failure)?
             .write_all(cfg.as_bytes());
         let reply = child.wait_with_output().map_err(|_| failure())?;
-        if sent.is_err() || !reply.status.success() || reply.stdout.len() < 3 {
-            return Err(failure());
+        // Surface only numeric transport details. Response bodies may contain private text.
+        if reply.status.code() == Some(28) {
+            return Err(Error::Conflict(format!(
+                "embedding request timed out after {}s",
+                self.timeout
+            )));
         }
-        let (body, status) = reply.stdout.split_at(reply.stdout.len() - 3);
-        if status[0] != b'2' {
+        let (body, status) = reply.stdout.split_at(reply.stdout.len().saturating_sub(3));
+        if status.len() == 3
+            && status.iter().all(u8::is_ascii_digit)
+            && status != b"000"
+            && status[0] != b'2'
+        {
+            return Err(Error::Conflict(format!(
+                "embedding request failed (HTTP {})",
+                String::from_utf8_lossy(status)
+            )));
+        }
+        if sent.is_err() || !reply.status.success() || status.first() != Some(&b'2') {
             return Err(failure());
         }
         serde_json::from_slice(body).map_err(|_| failure())
     }
 }
 
-fn decode(provider: &str, model: String, reply: &Value) -> Result<Vector> {
+fn decode(provider: &str, model: &str, reply: &Value, count: usize) -> Result<Vec<Vector>> {
     let list = match provider {
         "openai" | "compatible" => &reply["data"],
         "ollama" | "gemini" => &reply["embeddings"],
         _ => return Err(failure()),
     };
-    let [item] = list.as_array().ok_or_else(failure)?.as_slice() else {
-        return Err(failure());
-    };
+    let items = list
+        .as_array()
+        .filter(|v| v.len() == count && count > 0)
+        .ok_or_else(failure)?;
+    let mut ordered: Vec<_> = items.iter().collect();
+    // Compatible servers may omit all indices and return results in input order.
+    if matches!(provider, "openai" | "compatible") && items.iter().any(|v| v.get("index").is_some())
+    {
+        ordered.sort_unstable_by_key(|v| v["index"].as_u64());
+        if ordered
+            .iter()
+            .enumerate()
+            .any(|(i, v)| v["index"].as_u64() != Some(i as u64))
+        {
+            return Err(failure());
+        }
+    }
+    ordered
+        .into_iter()
+        .map(|item| decode_vector(provider, model, item))
+        .collect()
+}
+
+fn decode_vector(provider: &str, model: &str, item: &Value) -> Result<Vector> {
     let raw = match provider {
         "gemini" => &item["values"],
         "ollama" => item,
@@ -160,16 +235,19 @@ fn decode(provider: &str, model: String, reply: &Value) -> Result<Vector> {
                 .ok_or_else(failure)
         })
         .collect::<Result<_>>()?;
-    if values.is_empty() {
+    if !values.iter().any(|&v| v != 0.) {
         return Err(failure());
     }
-    Ok(Vector { model, values })
+    Ok(Vector {
+        model: model.to_owned(),
+        values,
+    })
 }
 
-pub(super) fn encode(provider: &str, text: &str) -> Result<Vector> {
-    let request = request(provider, text, |key| std::env::var(key).ok())?;
+pub(super) fn encode(provider: &str, texts: &[&str]) -> Result<Vec<Vector>> {
+    let request = request(provider, texts, |key| std::env::var(key).ok())?;
     let reply = request.send()?;
-    decode(provider, request.model, &reply)
+    decode(provider, &request.model, &reply, texts.len())
 }
 
 #[cfg(test)]
@@ -189,16 +267,16 @@ mod tests {
                 .into(),
             )
         };
-        assert!(request("", "query", vars).is_err());
-        let openai = request("openai", "query", vars).unwrap();
+        assert!(request("", &["query"], vars).is_err());
+        let openai = request("openai", &["query"], vars).unwrap();
         assert_eq!(openai.url, "https://api.openai.com/v1/embeddings");
         assert_eq!(openai.auth.unwrap(), "Authorization: Bearer openai-token");
         assert_eq!(
-            request("compatible", "q", vars).unwrap().auth.unwrap(),
+            request("compatible", &["q"], vars).unwrap().auth.unwrap(),
             "Authorization: Bearer custom-token"
         );
-        assert!(request("ollama", "q", vars).unwrap().auth.is_none());
-        let gemini = request("gemini", &"é".repeat(5000), vars).unwrap();
+        assert!(request("ollama", &["q"], vars).unwrap().auth.is_none());
+        let gemini = request("gemini", &[&"é".repeat(5000)], vars).unwrap();
         assert_eq!(gemini.auth.unwrap(), "x-goog-api-key: gemini-token");
         assert_eq!(
             gemini.body["requests"][0]["content"]["parts"][0]["text"]
@@ -209,7 +287,48 @@ mod tests {
             4000
         );
         assert!(quoted("a\nheader = foo").is_err());
-        assert!(request("compatible", "q", |_| Some("bad".into())).is_err());
+        assert!(request("compatible", &["q"], |_| Some("bad".into())).is_err());
+    }
+
+    #[test]
+    fn gemini_batches_clip_each_input_and_keep_the_interactive_timeout() {
+        let vars = |key: &str| (key == "GEMINI_API_KEY").then(|| "dummy".to_owned());
+        let long = "é".repeat(4001);
+        let batch = request("gemini", &["first", &long], vars).unwrap();
+        assert_eq!(batch.timeout, 15);
+        assert_eq!(request("gemini", &["query"], vars).unwrap().timeout, 4);
+        let items = batch.body["requests"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["content"]["parts"][0]["text"], "first");
+        assert_eq!(items[1]["content"]["parts"][0]["text"], "é".repeat(4000));
+        assert!(request("gemini", &[], vars).is_err());
+        assert!(request("gemini", &["x"; BATCH_SIZE + 1], vars).is_err());
+        let reply = json!({"embeddings":[{"values":[1,2]},{"values":[3,4]}]});
+        let vectors = decode("gemini", "m", &reply, 2).unwrap();
+        assert_eq!(vectors[0].values, [1., 2.]);
+        assert_eq!(vectors[1].values, [3., 4.]);
+        let zero = json!({"embeddings":[{"values":[1,2]},{"values":[0,-0.0]}]});
+        assert!(decode("gemini", "m", &zero, 2).is_err());
+        for n in [1, 3] {
+            assert!(decode("gemini", "m", &reply, n).is_err());
+        }
+    }
+
+    #[test]
+    fn batches_preserve_input_order_and_reject_ambiguous_indices() {
+        let reply = json!({"data":[{"index":1,"embedding":[2]},{"index":0,"embedding":[1]}]});
+        for provider in ["openai", "compatible"] {
+            let vectors = decode(provider, "m", &reply, 2).unwrap();
+            assert_eq!(vectors[0].values, [1.]);
+            assert_eq!(vectors[1].values, [2.]);
+            for index in [json!(0), json!(2), json!(null), json!("1")] {
+                let mut bad = reply.clone();
+                bad["data"][0]["index"] = index;
+                assert!(decode(provider, "m", &bad, 2).is_err());
+            }
+        }
+        let v = decode("ollama", "m", &json!({"embeddings":[[1],[2]]}), 2).unwrap();
+        assert_eq!(v[1].values, [2.]);
     }
 
     #[test]
@@ -220,7 +339,7 @@ mod tests {
             ("ollama", json!({"embeddings":[[1,2]]})),
         ] {
             assert_eq!(
-                decode(provider, "test".into(), &body).unwrap().values,
+                decode(provider, "test", &body, 1).unwrap()[0].values,
                 vec![1., 2.]
             );
         }
@@ -229,7 +348,7 @@ mod tests {
             json!({"embeddings":[["1"]]}),
             json!({"embeddings":[[1e50]]}),
         ] {
-            assert!(decode("ollama", "test".into(), &body).is_err());
+            assert!(decode("ollama", "test", &body, 1).is_err());
         }
     }
     #[test]
@@ -240,11 +359,11 @@ mod tests {
             net::TcpListener,
             thread,
         };
-        for status in [200, 307] {
+        for status in [200, 307, 429, 503] {
             let socket = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}/embeddings", socket.local_addr().unwrap());
             let text = "line 1\n\"quoted\" \\ opaque\nurl = fake";
-            let req = request("compatible", text, |key| match key {
+            let req = request("compatible", &[text], |key| match key {
                 "MIMA_EMBED_URL" => Some(url.clone()),
                 "MIMA_EMBED_API_KEY" => Some("dummy".into()),
                 _ => None,
@@ -273,7 +392,15 @@ mod tests {
             );
             let reply = r#"{"data":[{"embedding":[1,2]}]}"#;
             write!(stream,"HTTP/1.1 {status} Test\r\nLocation: /other\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
-            assert_eq!(client.join().unwrap().is_ok(), status == 200);
+            let result = client.join().unwrap();
+            if status == 200 {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    format!("embedding request failed (HTTP {status})")
+                );
+            }
         }
     }
 }

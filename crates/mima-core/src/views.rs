@@ -130,6 +130,24 @@ fn full(db: &Connection, s: &Search, h: &Hit, n: usize) -> Result<Value> {
             out["replaced_by"] = replacement(db, &h.id)?
         }
     } else if h.item_type != "request" {
+        let (summary, source) = db.query_row(
+            "SELECT json_extract(digest_json,'$.summary'),raw_bytes FROM reports WHERE id=?",
+            [&h.id],
+            |r| {
+                if let Some(s) = r.get::<_, Option<String>>(0)?.filter(|s| !s.is_empty()) {
+                    return Ok((Some(s), "review"));
+                }
+                let bytes = r.get_ref(1)?.as_blob()?;
+                Ok((
+                    research::metadata(&String::from_utf8_lossy(bytes)).0,
+                    "answer",
+                ))
+            },
+        )?;
+        if let Some(summary) = summary {
+            out["summary"] = json!(summary);
+            out["summary_source"] = json!(source);
+        }
         if h.tier == 4 {
             out["label"] = json!("outdated");
             out["replaced_by"] = report_replacements(db, &h.id)?

@@ -111,6 +111,9 @@ pub(crate) const SOURCE_SCOPE: &str = "CASE
       AND q.scope_type=i.scope AND q.project_slug IS i.project_slug)
  ELSE 1 END";
 pub(crate) fn filter(s: &Search) -> Result<(String, Vec<String>)> {
+    if !(1..=500).contains(&s.limit) {
+        return Err(Error::Invalid("--limit must be between 1 and 500".into()));
+    }
     let mut args = vec![];
     let mut clauses = vec![];
     match (s.scope.as_deref(), &s.project) {
@@ -196,16 +199,7 @@ fn sum(it: impl Iterator<Item = f64>) -> f64 {
     }
     total + correction
 }
-fn scores(
-    db: &Connection,
-    s: &Search,
-    v: &Vector,
-    cond: &str,
-    args: &[String],
-) -> Result<Vec<(String, f64)>> {
-    if v.values.is_empty() || v.values.iter().any(|x| !x.is_finite()) {
-        return Err(Error::Invalid("invalid query vector".into()));
-    }
+fn vector_filter(s: &Search, cond: &str, args: &[String]) -> (String, Vec<String>) {
     let mut params = vec![];
     let mut clauses = vec!["vec IS NOT NULL".to_owned()];
     if let Some(p) = &s.project {
@@ -218,10 +212,30 @@ fn scores(
         clauses.push(format!("(CASE WHEN node_type='section' THEN substr(node_key,5,instr(substr(node_key,5),':')-1) ELSE node_key END) IN (SELECT i.item_key FROM search_items i WHERE {cond})"));
         params.extend_from_slice(args)
     }
+    (clauses.join(" AND "), params)
+}
+pub(crate) fn has_vectors(db: &Connection, s: &Search) -> Result<bool> {
+    let (cond, args) = filter(s)?;
+    let (condition, params) = vector_filter(s, &cond, &args);
+    Ok(db
+        .prepare(&format!("SELECT 1 FROM graph_nodes WHERE {condition}"))?
+        .exists(params_from_iter(params))?)
+}
+fn scores(
+    db: &Connection,
+    s: &Search,
+    v: &Vector,
+    cond: &str,
+    args: &[String],
+) -> Result<Vec<(String, f64)>> {
+    if v.values.is_empty() || v.values.iter().any(|x| !x.is_finite()) {
+        return Err(Error::Invalid("invalid query vector".into()));
+    }
+    let (condition, mut params) = vector_filter(s, cond, args);
     params.push(v.model.clone());
     let sql = format!(
         "SELECT node_key,weight,vec FROM graph_nodes WHERE {} AND embed_model=? AND length(vec)={}",
-        clauses.join(" AND "),
+        condition,
         v.values.len() * 4
     );
     let mut stmt = db.prepare(&sql)?;
@@ -286,9 +300,6 @@ pub(crate) fn rank(
     hints: &mut Hints,
 ) -> Result<Vec<Hit>> {
     let limit = s.limit;
-    if !(1..=500).contains(&limit) {
-        return Err(Error::Invalid("--limit must be between 1 and 500".into()));
-    }
     let (cond, args) = filter(s)?;
     let terms: Vec<_> = words(&s.query).iter().map(|w| format!("\"{w}\"")).collect();
     let mut bind = vec![];

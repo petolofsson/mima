@@ -31,6 +31,11 @@ pub enum Error {
     Missing(String),
     #[error("{0}")]
     Conflict(String),
+    #[error("similar active decision {first}, specify supersedes or none")]
+    PossibleReplacement {
+        first: String,
+        candidates: Vec<Value>,
+    },
 }
 pub type Result<T> = std::result::Result<T, Error>;
 pub struct Mima {

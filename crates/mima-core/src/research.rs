@@ -60,6 +60,10 @@ fn add_sections(
     project: Option<&str>,
     date: &str,
 ) -> Result<()> {
+    let mut previous = db
+        .prepare("SELECT char_offset FROM report_sections WHERE report_id=?")?
+        .query_map([key], |r| r.get::<_, usize>(0))?
+        .collect::<rusqlite::Result<HashSet<_>>>()?;
     let mut list = sections(text);
     if list.is_empty() {
         list.push((0, 0, String::new()))
@@ -68,20 +72,164 @@ fn add_sections(
     for (i, (off, level, h)) in list.iter().enumerate() {
         let end = list.get(i + 1).map_or(chars.len(), |r| r.0);
         let body = chars[*off..end].iter().collect::<String>();
-        db.execute("INSERT INTO report_sections(report_id,heading,level,char_offset,body) VALUES(?,?,?,?,?)",params![key,h,level,off,body.trim()])?;
+        let node = format!("sec:{key}:{off}");
+        let unchanged = previous.remove(off) && db.prepare(
+            "SELECT 1 FROM report_sections WHERE report_id=? AND char_offset=? AND heading=? AND body=?"
+        )?.exists(params![key,off,h,body.trim()])?;
+        if !unchanged {
+            invalidate_vector(db, &node)?;
+        }
+        let row: i64=db.query_row(
+            "INSERT INTO report_sections(report_id,heading,level,char_offset,body) VALUES(?,?,?,?,?)
+             ON CONFLICT(report_id,char_offset) DO UPDATE SET heading=excluded.heading,level=excluded.level,body=excluded.body RETURNING id",
+            params![key,h,level,off,body.trim()], |r|r.get(0))?;
+        db.execute("DELETE FROM sections_fts WHERE rowid=?", [row])?;
         db.execute(
             "INSERT INTO sections_fts(rowid,heading,body) VALUES(?,?,?)",
-            params![db.last_insert_rowid(), h, body.trim()],
+            params![row, h, body.trim()],
         )?;
-        let node = format!("sec:{key}:{off}");
-        db.execute("INSERT INTO graph_nodes(node_key,node_type,scope,project_slug,weight,updated_at) VALUES(?,'section',?,?,0.9,?)",params![node,scope(project)?,project,date])?;
+        db.execute("INSERT INTO graph_nodes(node_key,node_type,scope,project_slug,weight,updated_at) VALUES(?,'section',?,?,0.9,?)
+            ON CONFLICT(node_key) DO UPDATE SET scope=excluded.scope,project_slug=excluded.project_slug,node_type='section',weight=0.9",params![node,scope(project)?,project,date])?;
         db.execute(
-            "INSERT INTO graph_edges(src_key,dst_key,kind) VALUES(?,?,'has_section')",
+            "INSERT OR IGNORE INTO graph_edges(src_key,dst_key,kind) VALUES(?,?,'has_section')",
             [key, &node],
+        )?;
+    }
+    for off in previous {
+        db.execute("DELETE FROM sections_fts WHERE rowid IN (SELECT id FROM report_sections WHERE report_id=? AND char_offset=?)",params![key,off])?;
+        db.execute(
+            "DELETE FROM report_sections WHERE report_id=? AND char_offset=?",
+            params![key, off],
         )?;
     }
     Ok(())
 }
+// Import, review and repair must derive identical text from the source record.
+fn index_report(db: &Connection, key: &str, with_sections: bool) -> Result<()> {
+    let mut stmt = db.prepare(
+        "SELECT r.project_slug,r.raw_bytes,r.source_filename,r.review_state,r.digest_json,
+                r.imported_at,r.reviewed_at,q.question,r.content_sha256
+         FROM reports r LEFT JOIN requests q ON q.id=r.request_id AND q.scope_type=r.scope_type
+            AND q.project_slug IS r.project_slug WHERE r.id=?",
+    )?;
+    let mut rows = stmt.query([key])?;
+    let row = rows.next()?.ok_or_else(|| Error::Missing(key.into()))?;
+    let project = row.get::<_, Option<String>>(0)?;
+    let bytes = row
+        .get_ref(1)?
+        .as_blob()
+        .map_err(|_| Error::Invalid("invalid report bytes".into()))?;
+    if format!("{:x}", Sha256::digest(bytes)) != row.get::<_, String>(8)? {
+        return Err(Error::Conflict("report checksum mismatch".into()));
+    }
+    let raw = String::from_utf8_lossy(bytes);
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let filename = row.get::<_, Option<String>>(2)?;
+    let reviewed = row.get::<_, String>(3)? == "reviewed";
+    let digest: Value =
+        serde_json::from_str(row.get::<_, Option<String>>(4)?.as_deref().unwrap_or("{}"))?;
+    let imported = row.get::<_, String>(5)?;
+    let reviewed_at = row.get::<_, Option<String>>(6)?;
+    let title = row.get::<_, Option<String>>(7)?.unwrap_or_else(|| {
+        sections(&plain(text).join("\n"))
+            .first()
+            .map(|(_, _, h)| truncate(h.trim_start_matches('#').trim(), 160))
+            .or(filename)
+            .unwrap_or_else(|| format!("Report {key}"))
+    });
+    let (summary, mut tags) = metadata(text);
+    if let Some(items) = digest["tags"].as_array().filter(|v| !v.is_empty()) {
+        tags = serde_json::from_value(Value::Array(items.clone()))?;
+    }
+    let body;
+    let indexed = if reviewed {
+        let mut parts = vec![];
+        if let Some(s) = digest["summary"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or(summary.as_deref())
+        {
+            parts.push(s);
+        }
+        for field in ["findings", "uncertainties", "citations"] {
+            if let Some(items) = digest[field].as_array() {
+                parts.extend(items.iter().filter_map(Value::as_str));
+            }
+        }
+        body = parts.join("\n");
+        body.as_str()
+    } else {
+        text
+    };
+    Entry {
+        key,
+        kind: if reviewed {
+            "finding"
+        } else {
+            "unreviewed_report"
+        },
+        project: project.as_deref(),
+        date: reviewed_at.as_deref().unwrap_or(&imported),
+        title: &title,
+        body: indexed,
+        tags: &tags,
+        trust: if reviewed {
+            "reviewed_digest"
+        } else {
+            "untrusted_evidence"
+        },
+    }
+    .index(db)?;
+    if with_sections {
+        add_sections(db, key, text, project.as_deref(), &imported)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn repair_indexes(db: &Connection, full: bool) -> Result<()> {
+    // Collect keys before updating the tables used to select them.
+    let keys = |sql: &str| -> Result<Vec<String>> {
+        Ok(db
+            .prepare(sql)?
+            .query_map([full], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let reports=keys("SELECT r.id FROM reports r
+        LEFT JOIN search_items i ON i.item_key=r.id LEFT JOIN graph_nodes g ON g.node_key=r.id
+        WHERE ? OR i.rowid IS NULL OR g.node_key IS NULL
+          OR NOT EXISTS(SELECT 1 FROM search_fts WHERE rowid=i.rowid)
+          OR NOT EXISTS(SELECT 1 FROM report_sections WHERE report_id=r.id)
+          OR EXISTS(SELECT 1 FROM report_sections s LEFT JOIN graph_nodes n
+             ON n.node_key='sec:'||s.report_id||':'||s.char_offset
+             WHERE s.report_id=r.id AND (n.node_key IS NULL OR NOT EXISTS(SELECT 1 FROM sections_fts WHERE rowid=s.id)))")?;
+    for key in &reports {
+        index_report(db, key, true)?;
+    }
+    let decisions = keys(
+        "SELECT d.id FROM decisions d
+        LEFT JOIN search_items i ON i.item_key=d.id LEFT JOIN graph_nodes g ON g.node_key=d.id
+        WHERE ? OR i.rowid IS NULL OR g.node_key IS NULL
+        OR NOT EXISTS(SELECT 1 FROM search_fts WHERE rowid=i.rowid)",
+    )?;
+    for key in decisions {
+        index_decision(db, &key)?;
+    }
+    if full {
+        db.execute_batch("DELETE FROM graph_edges WHERE kind IN ('supersedes','cites');
+            INSERT INTO graph_edges(src_key,dst_key,kind) SELECT id,supersedes_decision_id,'supersedes' FROM decisions WHERE supersedes_decision_id IS NOT NULL;
+            INSERT INTO graph_edges(src_key,dst_key,kind) SELECT decision_id,report_id,'cites' FROM decision_evidence WHERE report_id IS NOT NULL;
+            DELETE FROM search_fts WHERE rowid NOT IN (SELECT rowid FROM search_items);
+            DELETE FROM sections_fts WHERE rowid NOT IN (SELECT id FROM report_sections);")?;
+    }
+    if full || !reports.is_empty() {
+        db.execute_batch("DELETE FROM graph_nodes WHERE node_type='section'
+            AND node_key NOT IN (SELECT 'sec:'||report_id||':'||char_offset FROM report_sections);
+            DELETE FROM graph_edges WHERE (src_key LIKE 'sec:%' AND src_key NOT IN (SELECT node_key FROM graph_nodes))
+                OR (dst_key LIKE 'sec:%' AND dst_key NOT IN (SELECT node_key FROM graph_nodes));")?;
+    }
+    Ok(())
+}
+
 fn clean_tags(values: impl Iterator<Item = String>) -> Vec<String> {
     let mut used = HashSet::new();
     values
@@ -579,13 +727,6 @@ impl Mima {
         } else {
             Path::new(source).file_name().and_then(|s| s.to_str())
         };
-        let title = question.unwrap_or_else(|| {
-            sections(&plain(body).join("\n"))
-                .first()
-                .map(|(_, _, h)| truncate(h.trim_start_matches('#').trim(), 160))
-                .or_else(|| filename.map(String::from))
-                .unwrap_or_else(|| format!("Report {key}"))
-        });
         let date = now(&tx)?;
         if let Some(req) = request {
             let earlier = all(
@@ -609,18 +750,7 @@ impl Mima {
             tx.execute("DELETE FROM search_items WHERE item_key=?", [req])?;
         }
         tx.execute("INSERT INTO reports(id,request_id,scope_type,project_slug,raw_bytes,content_sha256,source_filename,provider_label,imported_at,imported_by) VALUES(?,?,?,?,?,?,?,?,?,?)",params![key,request,kind,project,data,sha,filename,provider,date,required(actor)?])?;
-        Entry {
-            key: &key,
-            kind: "unreviewed_report",
-            project,
-            date: &date,
-            title: &title,
-            body,
-            tags: &metadata(body).1,
-            trust: "untrusted_evidence",
-        }
-        .index(&tx)?;
-        add_sections(&tx, &key, body, project, &date)?;
+        index_report(&tx, &key, true)?;
         tx.commit()?;
         out["report_id"] = json!(key);
         out["status"] = json!("imported");
@@ -638,7 +768,6 @@ impl Mima {
     ) -> Result<Value> {
         let actor = required(actor)?;
         let mut digest = json!({});
-        let mut body = vec![];
         if draft {
             digest["draft"] = json!(true);
             digest["draft_by"] = json!(actor)
@@ -653,7 +782,6 @@ impl Mima {
             }
             if !s.is_empty() {
                 digest["summary"] = json!(s);
-                body.push(s.to_string())
             }
         }
         for k in ["findings", "uncertainties", "citations", "tags"] {
@@ -676,7 +804,6 @@ impl Mima {
                     digest[k] = json!(tags)
                 }
             } else {
-                body.extend_from_slice(&values);
                 digest[k] = json!(values)
             }
         }
@@ -688,9 +815,9 @@ impl Mima {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (previous, imported, old_digest): (String, String, Option<String>) = tx
+        let (previous, imported, old_summary): (String, String, Option<String>) = tx
             .query_row(
-                "SELECT review_state,imported_at,digest_json FROM reports WHERE id=?",
+                "SELECT review_state,imported_at,json_extract(digest_json,'$.summary') FROM reports WHERE id=?",
                 [report],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -707,81 +834,19 @@ impl Mima {
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let (project,title,raw):(Option<String>,String,Vec<u8>)=tx.query_row(
-            "SELECT i.project_slug,i.title,r.raw_bytes FROM search_items i JOIN reports r ON r.id=i.item_key
-             WHERE r.scope_type=i.scope AND r.project_slug IS i.project_slug AND i.item_key=?
-               AND i.item_type IN ('finding','unreviewed_report')",
-            [report],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
-        )?;
-        let (summary, original_tags) = metadata(&String::from_utf8_lossy(&raw));
-        let old: Value = serde_json::from_str(old_digest.as_deref().unwrap_or("{}"))?;
-        let vector_changed = previous != state
-            || old["summary"].as_str().or(summary.as_deref())
-                != digest["summary"].as_str().or(summary.as_deref())
-            || (!draft
-                && ["findings", "uncertainties", "citations"]
-                    .iter()
-                    .any(|k| old[*k] != digest[*k]));
-        if digest["summary"].is_null()
-            && let Some(summary) = summary
-        {
-            body.insert(0, summary)
+        // Draft summaries affect the embedding even though the full-text body is unchanged.
+        if previous != state || (draft && old_summary.as_deref() != digest["summary"].as_str()) {
+            invalidate_vector(&tx, report)?;
         }
-        let tags: Vec<String> = if digest["tags"].is_null() {
-            original_tags
-        } else {
-            serde_json::from_value(digest["tags"].clone())?
-        };
         tx.execute("UPDATE reports SET review_state=?,reviewed_at=?,reviewed_by=?,digest_json=?,provider_label=coalesce(?,provider_label) WHERE id=?",params![state,reviewed,reviewer,digest.to_string(),provider,report])?;
-        let indexed = if draft {
-            String::from_utf8_lossy(&raw)
-                .trim_start_matches('\u{feff}')
-                .to_owned()
-        } else {
-            body.join("\n")
-        };
-        if vector_changed {
-            invalidate_vector(&tx, report)?
-        }
-        Entry {
-            key: report,
-            kind: if draft {
-                "unreviewed_report"
-            } else {
-                "finding"
-            },
-            project: project.as_deref(),
-            title: &title,
-            date: &date,
-            body: &indexed,
-            tags: &tags,
-            trust: if draft {
-                "untrusted_evidence"
-            } else {
-                "reviewed_digest"
-            },
-        }
-        .index(&tx)?;
+        index_report(&tx, report, false)?;
         for row in all(
             &tx,
             "SELECT decision_id FROM decision_evidence WHERE report_id=?",
             report,
         )? {
             let k = row["decision_id"].as_str().unwrap_or_default();
-            let tags = || -> Result<Option<String>> {
-                Ok(tx
-                    .query_row(
-                        "SELECT tags_json FROM search_items WHERE item_key=?",
-                        [k],
-                        |r| r.get(0),
-                    )
-                    .optional()?)
-            };
-            let old = tags()?;
             index_decision(&tx, k)?;
-            if old != tags()? {
-                invalidate_vector(&tx, k)?
-            }
         }
         tx.commit()?;
         Ok(
@@ -950,7 +1015,7 @@ impl Mima {
         Ok(result)
     }
 }
-fn invalidate_vector(tx: &Connection, key: &str) -> Result<()> {
+pub(crate) fn invalidate_vector(tx: &Connection, key: &str) -> Result<()> {
     tx.execute(
         "UPDATE graph_nodes SET vec=NULL,embed_model=NULL WHERE node_key=?",
         [key],

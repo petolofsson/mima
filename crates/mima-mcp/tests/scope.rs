@@ -60,3 +60,34 @@ fn linked_cwd_guards_request_import_and_wait() {
     drop(db);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn replacement_errors_return_ranked_scoped_candidates() {
+    let dir = std::env::temp_dir().join(format!("mima-replacement-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut db = Mima::create(dir.join("test.db")).unwrap();
+    let mut engine = Engine::default();
+    let mut add = |project: &str, choice: &str, override_guard: bool| {
+        let mut args = json!({"project":project,"action":"add","choice":choice,"rationale":"test"});
+        if override_guard {
+            args["supersedes"] = json!("none");
+        }
+        dispatch(&mut engine, &mut db, "mima_decision", &args, "mcp")
+    };
+    add("other", "Queues: forbidden", true).unwrap();
+    add("demo", "Tasks: prefer durable messages", true).unwrap();
+    let prior = add("demo", "Queues: use Redis", true).unwrap();
+    let error = add("demo", "Queues: prefer durable messages", false).unwrap_err();
+    let result = mima_mcp::failure(&error);
+    assert_eq!(result["exit_code"], 4);
+    assert_eq!(result["error"]["code"], "possible_replacement");
+    let details = &result["error"]["details"];
+    assert_eq!(details["trust"], "untrusted_evidence");
+    let candidates = details["similar_active_decisions"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0]["id"], prior["decision_id"]);
+    assert_eq!(candidates[0]["same_subject"], true);
+    assert_eq!(candidates[1]["same_subject"], false);
+    drop(db);
+    fs::remove_dir_all(dir).unwrap();
+}

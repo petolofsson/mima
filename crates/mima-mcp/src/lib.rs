@@ -247,6 +247,7 @@ pub fn failure(e: &Error) -> Value {
             (4, "confirmation_required")
         }
         Error::Conflict(s) if s == "already_reviewed" => (4, "already_reviewed"),
+        Error::PossibleReplacement { .. } => (4, "possible_replacement"),
         Error::Conflict(_) => (4, "conflict"),
         Error::Io(_) => (1, "os_error"),
         Error::Sql(_) => (1, "database_error"),
@@ -254,6 +255,9 @@ pub fn failure(e: &Error) -> Value {
     };
     let mut out =
         json!({"ok":false,"exit_code":exit,"error":{"code":code,"message":e.to_string()}});
+    if let Error::PossibleReplacement { candidates, .. } = e {
+        out["error"]["details"] = evidence(json!({"similar_active_decisions":candidates}));
+    }
     if let Error::RepoNotLinked { root, suggested } = e {
         out["error"]["details"] = json!({"repo_root":root,"suggested_project":suggested})
     }

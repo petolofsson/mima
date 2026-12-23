@@ -78,8 +78,9 @@ fn ensure_distinct(
     let topic = subject(title);
     let terms = stems(title);
     let mut stmt =
-        db.prepare("SELECT d.choice,d.id,g.vec,g.embed_model FROM decisions d LEFT JOIN graph_nodes g ON g.node_key=d.id WHERE d.project_slug=? AND d.status='active'")?;
+        db.prepare("SELECT d.choice,d.id,g.vec,g.embed_model,d.created_at FROM decisions d LEFT JOIN graph_nodes g ON g.node_key=d.id WHERE d.project_slug=? AND d.status='active'")?;
     let mut rows = stmt.query([project])?;
+    let mut hits = vec![];
     while let Some(row) = rows.next()? {
         let other: String = row.get(0)?;
         let similar = if let Some(v) = vector
@@ -95,21 +96,37 @@ fn ensure_distinct(
                 a += x * x;
                 b += y * y;
             }
-            dot / (a * b).sqrt() >= 0.85
+            dot / (a * b).sqrt()
         } else {
-            false
+            0.
         };
         let old = stems(&other);
         let common = old.intersection(&terms).count();
-        if similar
-            || topic.is_some() && subject(&other) == topic
-            || common >= 2 && 2 * common >= old.len().min(terms.len())
-        {
-            return Err(Error::Conflict(format!(
-                "similar active decision {}, specify supersedes or none",
-                row.get::<_, String>(1)?
-            )));
+        let shorter = old.len().min(terms.len()).max(1);
+        let same_subject = topic.is_some() && subject(&other) == topic;
+        if same_subject || similar >= 0.85 || common >= 2 && 2 * common >= shorter {
+            let rank = if same_subject {
+                2.
+            } else {
+                similar.max(common as f64 / shorter as f64)
+            };
+            hits.push((
+                rank,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(1)?,
+                other,
+                same_subject,
+            ));
         }
+    }
+    hits.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    if let Some(first) = hits.first() {
+        return Err(Error::PossibleReplacement{
+            first:first.2.clone(),
+            candidates:hits.into_iter().take(5).map(|(_,created_at,id,choice,same_subject)|
+                json!({"id":id,"choice":choice,"same_subject":same_subject,"created_at":created_at})
+            ).collect()
+        });
     }
     Ok(())
 }
@@ -130,7 +147,25 @@ impl Entry<'_> {
         } else {
             "personal"
         };
-        let row:i64=db.query_row("INSERT INTO search_items(item_key,item_type,scope,project_slug,date,title,tags_json,trust) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(item_key) DO UPDATE SET item_type=excluded.item_type,date=excluded.date,title=excluded.title,tags_json=excluded.tags_json,trust=excluded.trust RETURNING rowid",params![self.key,self.kind,scope,self.project,self.date,self.title,serde_json::to_string(self.tags)?,self.trust],|r|r.get(0))?;
+        // Preserve offline vectors only when their indexed inputs still match.
+        if self.kind != "request"
+            && db
+                .prepare(
+                    "SELECT 1 FROM graph_nodes g LEFT JOIN search_items i ON i.item_key=g.node_key
+             LEFT JOIN search_fts f ON f.rowid=i.rowid WHERE g.node_key=? AND g.vec IS NOT NULL
+             AND (i.title IS NOT ? OR (i.item_type='finding' AND f.body IS NOT ?)
+                OR (i.item_type IN ('active_decision','superseded_decision') AND f.tags IS NOT ?))",
+                )?
+                .exists(params![
+                    self.key,
+                    self.title,
+                    self.body,
+                    self.tags.join(" ")
+                ])?
+        {
+            research::invalidate_vector(db, self.key)?;
+        }
+        let row:i64=db.query_row("INSERT INTO search_items(item_key,item_type,scope,project_slug,date,title,tags_json,trust) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(item_key) DO UPDATE SET scope=excluded.scope,project_slug=excluded.project_slug,item_type=excluded.item_type,date=excluded.date,title=excluded.title,tags_json=excluded.tags_json,trust=excluded.trust RETURNING rowid",params![self.key,self.kind,scope,self.project,self.date,self.title,serde_json::to_string(self.tags)?,self.trust],|r|r.get(0))?;
         db.execute("DELETE FROM search_fts WHERE rowid=?", [row])?;
         db.execute(
             "INSERT INTO search_fts(rowid,title,body,tags,concepts) VALUES(?,?,?,?,'')",
@@ -143,7 +178,7 @@ impl Entry<'_> {
             "unreviewed_report" => 0.85,
             _ => return Ok(()),
         };
-        db.execute("INSERT INTO graph_nodes(node_key,node_type,scope,project_slug,weight,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(node_key) DO UPDATE SET node_type=excluded.node_type,weight=excluded.weight,updated_at=excluded.updated_at",params![self.key,self.kind,scope,self.project,weight,self.date])?;
+        db.execute("INSERT INTO graph_nodes(node_key,node_type,scope,project_slug,weight,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(node_key) DO UPDATE SET scope=excluded.scope,project_slug=excluded.project_slug,node_type=excluded.node_type,weight=excluded.weight,updated_at=excluded.updated_at",params![self.key,self.kind,scope,self.project,weight,self.date])?;
         Ok(())
     }
 }

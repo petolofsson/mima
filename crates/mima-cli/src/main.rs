@@ -7,7 +7,7 @@ fn main() {
         Err(e) => {
             eprintln!("{}", serde_json::json!({"ok":false,"error":e.to_string()}));
             std::process::exit(match e {
-                Error::Conflict(_) => 4,
+                Error::Conflict(_) | Error::PossibleReplacement { .. } => 4,
                 Error::Missing(_) => 3,
                 _ => 1,
             })

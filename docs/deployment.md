@@ -8,7 +8,7 @@ The local Unix adapter builds with `cargo build --offline --locked --release --e
 
 The installed CLI and all seven stdio MCP tools use Rust. The private launcher sets ORT_DYLIB_PATH and MIMA_RS_MODEL before executing the binary. Its adjacent install.json records the absolute database path in `db` and the file identity in `device` and `inode`. A changed identity requires revalidation. Keep the executable, configuration and model files in a trusted private directory. The identity check guards against accidental replacement.
 
-The deployment targets schema 6. Use explicit scratch initialization for disposable writes. Restricted readers can use checkpointed snapshots. A nonempty WAL precludes immutable fallback. Restore validates a staged copy and preserves the installed file identity. Reindex refreshes existing graph nodes. No bulk reindex is part of the switch.
+The deployment targets schema 6. Use explicit scratch initialization for disposable writes. Restricted readers can use checkpointed snapshots. A nonempty WAL precludes immutable fallback. Restore validates a staged copy and preserves the installed file identity. The migration rehearsal refreshed existing graph nodes only. The [subsequent repair fix](python-parity.md) makes a full reindex rebuild derived search data from source records. Switching executables still leaves the database unchanged.
 
 The local provider uses BGE Small English v1.5. Hosted embeddings use /usr/bin/curl on explicit configuration. Clipboard operations require desktop utilities. The deployment rehearsal excludes real hosted credentials and desktop clipboard interaction. Human output and error details can differ from Python.
 

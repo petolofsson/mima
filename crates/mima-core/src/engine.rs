@@ -6,6 +6,11 @@ pub struct Engine {
 }
 impl Engine {
     fn encode(&mut self, provider: &str, text: &str) -> Result<Vector> {
+        self.encode_batch(provider, &[text])?
+            .pop()
+            .ok_or_else(|| Error::Conflict("missing embedding".into()))
+    }
+    fn encode_batch(&mut self, provider: &str, texts: &[&str]) -> Result<Vec<Vector>> {
         if disabled() {
             return Err(Error::Conflict("embeddings disabled".into()));
         }
@@ -15,7 +20,7 @@ impl Engine {
             return Err(Error::Conflict("embedding provider conflict".into()));
         }
         if provider != "local" {
-            return hosted::encode(provider, text);
+            return hosted::encode(provider, texts);
         }
         if std::env::var("MIMA_EMBED_MODEL").is_ok_and(|m| m != "BAAI/bge-small-en-v1.5") {
             return Err(Error::Invalid(
@@ -35,11 +40,11 @@ impl Engine {
                     &path("MIMA_RS_MODEL")?,
                 )?);
             }
-            self.local.as_mut().unwrap().encode(text)
+            let local = self.local.as_mut().unwrap();
+            texts.iter().map(|text| local.encode(text)).collect()
         }
         #[cfg(not(feature = "local"))]
         {
-            let _ = text;
             Err(Error::Invalid("local feature disabled".into()))
         }
     }
@@ -60,7 +65,10 @@ impl Engine {
     }
     fn search_inner(&mut self, db: &Mima, s: &Search) -> Result<Value> {
         let provider = db.provider()?;
-        if provider == "off" || s.query.trim().is_empty() {
+        if provider == "off"
+            || retrieval::words(&s.query).is_empty()
+            || !retrieval::has_vectors(&db.db, s)?
+        {
             return db.search(s, None);
         }
         let local = self.encode(&provider, &s.query);
@@ -110,12 +118,24 @@ impl Engine {
         actor: &str,
     ) -> Result<Value> {
         let provider = db.provider()?;
-        let vector = if d.supersedes.is_none() && provider != "off" && !disabled() {
-            Some(self.encode(&provider, d.choice.trim())?)
+        let mut warning = None;
+        let vector = if d.supersedes.is_none() && provider != "off" && !disabled()
+            && db.db.prepare("SELECT 1 FROM graph_nodes WHERE project_slug=? AND node_type='active_decision' AND vec IS NOT NULL")?.exists([project])? {
+            match self.encode(&provider, d.choice.trim()) {
+                Ok(v) => Some(v),
+                Err(_) => {
+                    warning = Some("Only keyword checks were available for possible replacements.");
+                    None
+                }
+            }
         } else {
             None
         };
-        db.decide_checked(project, d, actor, vector.as_ref())
+        let mut out = db.decide_checked(project, d, actor, vector.as_ref())?;
+        if let Some(message) = warning {
+            out["warnings"] = json!([message]);
+        }
+        Ok(out)
     }
     fn rebuild(
         &mut self,
@@ -123,6 +143,17 @@ impl Engine {
         requested: Option<&str>,
         all: bool,
         only: Option<&str>,
+    ) -> Result<Value> {
+        Self::rebuild_with(db, requested, all, only, |provider, texts| {
+            self.encode_batch(provider, texts)
+        })
+    }
+    fn rebuild_with(
+        db: &mut Mima,
+        requested: Option<&str>,
+        all: bool,
+        only: Option<&str>,
+        mut encode: impl FnMut(&str, &[&str]) -> Result<Vec<Vector>>,
     ) -> Result<Value> {
         let tx = db
             .db
@@ -136,6 +167,10 @@ impl Engine {
             .optional()?
             .unwrap_or_else(|| "off".into());
         let provider = requested.unwrap_or(&current);
+        if only.is_none() && (all || requested.is_none()) {
+            research::repair_indexes(&tx, all)?;
+        }
+        let mut warning = None;
         let mut count = 0;
         let mut reports = std::collections::HashSet::new();
         let mut decisions = 0;
@@ -143,7 +178,11 @@ impl Engine {
             "off" => {}
             "local" | "ollama" | "compatible" | "openai" | "gemini" => {
                 let mut shape = if requested.is_some() {
-                    let v = self.encode(provider, "Mima provider check")?;
+                    let v = encode(provider, &["Mima provider check"])?
+                        .pop()
+                        .ok_or_else(|| {
+                            Error::Conflict("missing provider check embedding".into())
+                        })?;
                     Some((v.model, v.values.len()))
                 } else {
                     None
@@ -155,7 +194,9 @@ impl Engine {
                         WHEN i.item_type='finding' THEN i.title||char(10)||f.body
                         ELSE i.title END,
                         CASE WHEN i.item_type='unreviewed_report' THEN f.body END,
-                        CASE WHEN i.item_type='unreviewed_report' THEN json_extract(r.digest_json,'$.summary') END
+                        CASE WHEN i.item_type='unreviewed_report' THEN json_extract(r.digest_json,'$.summary') END,
+                        CASE WHEN d.id IS NOT NULL THEN 'dec:'||d.project_slug
+                              ELSE COALESCE(s.report_id,g.node_key) END AS batch_key
                     FROM graph_nodes g
                     LEFT JOIN search_items i ON i.item_key=g.node_key
                     LEFT JOIN search_fts f ON f.rowid=i.rowid
@@ -164,10 +205,53 @@ impl Engine {
                     LEFT JOIN report_sections s ON g.node_key='sec:'||s.report_id||':'||s.char_offset
                     WHERE (?1 OR g.vec IS NULL) AND (?2 IS NULL OR g.node_key=?2
                         OR instr(g.node_key,'sec:'||?2||':')=1
-                        OR g.node_key IN (SELECT decision_id FROM decision_evidence WHERE report_id=?2))")?;
+                        OR g.node_key IN (SELECT decision_id FROM decision_evidence WHERE report_id=?2))
+                    ORDER BY batch_key, s.char_offset, g.node_key")?;
                 let mut rows = stmt.query(rusqlite::params![all, only])?;
                 let mut vectors = vec![];
-                while let Some(row) = rows.next()? {
+                // Keep reports with their own sections and decisions within their project.
+                let limit = if provider == "local" {
+                    1
+                } else {
+                    hosted::BATCH_SIZE
+                };
+                let mut batch: Vec<(String, String)> = Vec::new();
+                let mut group = None;
+                loop {
+                    let row = rows.next()?;
+                    let next_group = row.map(|r| r.get::<_, String>(4)).transpose()?;
+                    if !batch.is_empty() && (batch.len() == limit || group != next_group) {
+                        let texts: Vec<_> = batch.iter().map(|(_, text)| text.as_str()).collect();
+                        let result = match encode(provider, &texts) {
+                            Ok(result) => result,
+                            Err(e) if requested.is_none() && only.is_none() => {
+                                // Keep repaired search entries. Do not mix a partial set of
+                                // new vectors with the previous model after an outage.
+                                vectors.clear();
+                                shape = None;
+                                warning = Some(format!(
+                                    "Vector refresh failed. Retry library reindex. {e}"
+                                ));
+                                break;
+                            }
+                            Err(e) => return Err(e),
+                        };
+                        if result.len() != batch.len() {
+                            return Err(Error::Conflict("incomplete embedding batch".into()));
+                        }
+                        for ((key, _), v) in batch.drain(..).zip(result) {
+                            let expected =
+                                shape.get_or_insert_with(|| (v.model.clone(), v.values.len()));
+                            if *expected != (v.model.clone(), v.values.len()) {
+                                return Err(Error::Conflict("inconsistent embedding shape".into()));
+                            }
+                            let bytes: Vec<u8> =
+                                v.values.into_iter().flat_map(f32::to_le_bytes).collect();
+                            vectors.push((key, v.model, bytes));
+                        }
+                    }
+                    let Some(row) = row else { break };
+                    group = next_group;
                     let key: String = row.get(0)?;
                     let mut text: String = row.get(1)?;
                     if let Some(raw) = row.get::<_, Option<String>>(2)?
@@ -179,25 +263,22 @@ impl Engine {
                         text.push('\n');
                         text.push_str(&summary)
                     }
-                    let v = self.encode(
-                        provider,
-                        if key.starts_with("sec:") {
-                            &text
-                        } else {
-                            text.trim()
-                        },
-                    )?;
+                    let text = if key.starts_with("sec:") {
+                        text.as_str()
+                    } else {
+                        text.trim()
+                    };
+                    let text = if provider == "local" {
+                        text
+                    } else {
+                        hosted::clip(text)
+                    };
                     if key.starts_with("dec_") {
                         decisions += 1
                     } else {
                         reports.insert(key.split(':').nth(1).unwrap_or(&key).to_owned());
                     }
-                    let expected = shape.get_or_insert_with(|| (v.model.clone(), v.values.len()));
-                    if *expected != (v.model.clone(), v.values.len()) {
-                        return Err(Error::Conflict("inconsistent embedding shape".into()));
-                    }
-                    let bytes: Vec<u8> = v.values.into_iter().flat_map(f32::to_le_bytes).collect();
-                    vectors.push((key, v.model, bytes));
+                    batch.push((key, text.to_owned()));
                 }
                 drop(rows);
                 drop(stmt);
@@ -229,9 +310,21 @@ impl Engine {
             )?;
         }
         let mut result = json!({"embedding_provider":provider,"vectors":count});
+        if let Some(message) = warning {
+            result["warnings"] = json!([message]);
+        }
         if only.is_none() {
-            result["reports_reindexed"] = json!(reports.len());
-            result["decisions_reindexed"] = json!(decisions);
+            let (report_count, decision_count) = if all {
+                tx.query_row(
+                    "SELECT (SELECT count(*) FROM reports),(SELECT count(*) FROM decisions)",
+                    [],
+                    |r| Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?)),
+                )?
+            } else {
+                (reports.len(), decisions)
+            };
+            result["reports_reindexed"] = json!(report_count);
+            result["decisions_reindexed"] = json!(decision_count);
             result["vector_nodes"] =
                 json!(tx.query_row("SELECT count(vec) FROM graph_nodes", [], |r| {
                     r.get::<_, i64>(0)
@@ -321,4 +414,352 @@ fn rebuild_edges(
 
 fn disabled() -> bool {
     std::env::var("MIMA_NO_EMBED").is_ok_and(|v| v == "1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn library() -> Mima {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch("INSERT INTO meta VALUES('embedding_provider','off')")
+            .unwrap();
+        Mima { db }
+    }
+    fn vector(value: f32) -> Vector {
+        Vector {
+            model: "test".into(),
+            values: vec![value, 1.],
+        }
+    }
+
+    fn decision(choice: &str) -> Decision {
+        Decision {
+            choice: choice.into(),
+            rationale: "Protect the archive".into(),
+            reports: vec![],
+            rules_out: None,
+            supersedes: None,
+        }
+    }
+
+    #[test]
+    fn search_and_earlier_research_use_the_current_summary() {
+        let mut db = library();
+        let topic = "Which queue should jobs use?";
+        let req = db.ask(Some("demo"), topic, "test").unwrap();
+        let report = db
+            .import(
+                Some("demo"),
+                req["request_id"].as_str(),
+                "# Queues\nCelery runs jobs\nMima-Summary: Use Huey.",
+                None,
+                "test",
+            )
+            .unwrap();
+        for (summary, source) in [("Use Huey.", "answer"), ("Use Celery.", "review")] {
+            if source == "review" {
+                db.review(
+                    report["report_id"].as_str().unwrap(),
+                    &json!({"summary":summary,"findings":["Use Celery"]}),
+                    "test",
+                )
+                .unwrap();
+            }
+            let search = Search {
+                query: "celery".into(),
+                project: Some("demo".into()),
+                ..Default::default()
+            };
+            let result = db.search(&search, None).unwrap();
+            assert_eq!(result["items"][0]["summary"], summary);
+            assert_eq!(result["items"][0]["summary_source"], source);
+            let next = db.ask(Some("demo"), topic, "test").unwrap();
+            assert!(
+                next["researched_before"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == report["report_id"] && r["summary"] == summary)
+            );
+        }
+    }
+
+    #[test]
+    fn repair_uses_source_text_and_keeps_unchanged_offline_vectors() {
+        let mut db = library();
+        let id = db
+            .import(
+                Some("demo"),
+                None,
+                "# Proof\nUnique source\n# Notes\nOther text",
+                None,
+                "test",
+            )
+            .unwrap();
+        let id = id["report_id"].as_str().unwrap();
+        db.review(
+            id,
+            &json!({"findings":["Reviewed conclusion"],"tags":["audit"]}),
+            "test",
+        )
+        .unwrap();
+        let mut d = decision("Storage: keep snapshots");
+        d.reports.push(id.into());
+        db.decide("demo", &d, "test").unwrap();
+        Engine::rebuild_with(&mut db, Some("compatible"), true, None, |_, texts| {
+            Ok(vec![vector(1.); texts.len()])
+        })
+        .unwrap();
+        db.db
+            .execute_batch(
+                "DELETE FROM graph_nodes WHERE node_type='section' AND node_key LIKE '%:0';
+            DELETE FROM graph_edges WHERE kind IN ('cites','has_section');
+            UPDATE search_fts SET body='stale';
+            DELETE FROM sections_fts;
+            DELETE FROM report_sections WHERE char_offset=0;",
+            )
+            .unwrap();
+        let fail = |_: &str, _: &[&str]| Err(Error::Conflict("offline".into()));
+        assert!(Engine::rebuild_with(&mut db, Some("gemini"), true, None, fail).is_err());
+        let count =
+            |db: &Mima, sql: &str| db.db.query_row(sql, [], |r| r.get::<_, usize>(0)).unwrap();
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM search_fts WHERE body='stale'"),
+            2
+        );
+        let result = Engine::rebuild_with(&mut db, None, true, None, fail).unwrap();
+        assert!(result["warnings"].is_array());
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM search_fts WHERE body='stale'"),
+            0
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM search_fts WHERE body='Reviewed conclusion'"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM search_fts WHERE body='Protect the archive' AND tags LIKE '%audit%'"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM sections_fts WHERE sections_fts MATCH 'Unique'"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM graph_edges WHERE kind IN ('has_section','cites')"
+            ),
+            3
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(vec) FROM graph_nodes WHERE node_type='section'"
+            ),
+            1
+        );
+        db.db.execute_batch("DELETE FROM graph_nodes WHERE node_type='section' AND vec IS NULL; DELETE FROM graph_nodes WHERE node_type='active_decision'").unwrap();
+        let fixed = Engine::rebuild_with(&mut db, None, false, None, |_, texts| {
+            Ok(vec![vector(2.); texts.len()])
+        })
+        .unwrap();
+        assert_eq!(fixed["vector_nodes"], 4);
+        assert_eq!(fixed["vectors"], 3);
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM graph_nodes WHERE vec=x'0000803f0000803f'"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn unreachable_provider_keeps_lexical_checks_and_skips_empty_queries() {
+        let mut db = library();
+        let mut engine = Engine::default();
+        // An unknown saved provider fails locally regardless of credentials.
+        db.db
+            .execute(
+                "UPDATE meta SET value='unavailable' WHERE key='embedding_provider'",
+                [],
+            )
+            .unwrap();
+        engine
+            .decide(
+                &mut db,
+                "demo",
+                &decision("Analytics: prefer SQLite"),
+                "test",
+            )
+            .unwrap();
+        db.db
+            .execute(
+                "UPDATE graph_nodes SET vec=x'0000803f',embed_model='test'",
+                [],
+            )
+            .unwrap();
+        let saved = engine
+            .decide(
+                &mut db,
+                "demo",
+                &decision("Archive: keep snapshots"),
+                "test",
+            )
+            .unwrap();
+        assert!(saved["decision_id"].is_string());
+        assert!(matches!(
+            engine.decide(
+                &mut db,
+                "demo",
+                &decision("Analytics: prefer Postgres"),
+                "test"
+            ),
+            Err(Error::PossibleReplacement { .. })
+        ));
+        let mut s = Search {
+            query: "analytics".into(),
+            project: Some("other".into()),
+            ..Default::default()
+        };
+        assert!(engine.search(&db, &s).unwrap().get("warnings").is_none());
+        s.project = Some("demo".into());
+        s.tags.push("absent".into());
+        assert!(engine.search(&db, &s).unwrap().get("warnings").is_none());
+        s.tags.clear();
+        let results = engine.search(&db, &s).unwrap();
+        assert!(results["warnings"].is_array());
+        assert_eq!(results["items"][0]["choice"], "Analytics: prefer SQLite");
+    }
+
+    #[test]
+    fn report_batches_are_bounded_ordered_and_scoped() {
+        let mut db = library();
+        let body: String = (0..hosted::BATCH_SIZE + 1)
+            .map(|i| format!("# Topic {i}\nbody {i}\n"))
+            .collect();
+        let id = db.import(Some("a"), None, &body, None, "test").unwrap()["report_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        db.import(Some("b"), None, "# Other\nother body", None, "test")
+            .unwrap();
+        db.db
+            .execute(
+                "UPDATE meta SET value='gemini' WHERE key='embedding_provider'",
+                [],
+            )
+            .unwrap();
+        let mut sizes = vec![];
+        let mut position = 0;
+        let result = Engine::rebuild_with(&mut db, None, false, Some(&id), |_, texts| {
+            sizes.push(texts.len());
+            Ok(texts
+                .iter()
+                .map(|text| {
+                    if position > 0 {
+                        assert!(text.starts_with(&format!("# Topic {}\n", position - 1)));
+                    }
+                    position += 1;
+                    vector(position as f32)
+                })
+                .collect())
+        })
+        .unwrap();
+        assert_eq!(sizes, [hosted::BATCH_SIZE, 2]);
+        assert_eq!(result["vectors"], hosted::BATCH_SIZE + 2);
+        let mut stmt=db.db.prepare("SELECT g.vec FROM graph_nodes g JOIN report_sections s ON g.node_key='sec:'||s.report_id||':'||s.char_offset WHERE s.report_id=? ORDER BY s.char_offset").unwrap();
+        let bytes = stmt.query_map([&id], |r| r.get::<_, Vec<u8>>(0)).unwrap();
+        for (i, b) in bytes.enumerate() {
+            assert_eq!(b.unwrap()[..4], ((i + 2) as f32).to_le_bytes());
+        }
+        assert_eq!(
+            db.db
+                .query_row(
+                    "SELECT count(vec) FROM graph_nodes WHERE project_slug='b'",
+                    [],
+                    |r| r.get::<_, usize>(0)
+                )
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn reindex_groups_decisions_by_project_and_rolls_back_bad_batches() {
+        let mut db = library();
+        for project in ["a", "b"] {
+            for suffix in ["first", "second"] {
+                db.decide(
+                    project,
+                    &Decision {
+                        choice: format!("{project} {suffix}"),
+                        rationale: "test".into(),
+                        reports: vec![],
+                        rules_out: None,
+                        supersedes: None,
+                    },
+                    "test",
+                )
+                .unwrap();
+            }
+        }
+        let mut calls = vec![];
+        Engine::rebuild_with(&mut db, Some("gemini"), true, None, |_, texts| {
+            calls.push(
+                texts
+                    .iter()
+                    .map(|t| t.chars().next().unwrap())
+                    .collect::<String>(),
+            );
+            Ok(vec![vector(1.); texts.len()])
+        })
+        .unwrap();
+        assert_eq!(calls, ["M", "aa", "bb"]);
+        for wrong in [
+            vec![vector(2.)],
+            vec![
+                vector(2.),
+                Vector {
+                    model: "test".into(),
+                    values: vec![1.],
+                },
+            ],
+        ] {
+            let result = Engine::rebuild_with(&mut db, Some("openai"), true, None, |_, texts| {
+                if texts[0].starts_with('b') {
+                    return Ok(wrong.clone());
+                }
+                Ok(vec![vector(2.); texts.len()])
+            });
+            assert!(result.is_err());
+            assert_eq!(db.provider().unwrap(), "gemini");
+            let original: Vec<u8> = vector(1.)
+                .values
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            assert_eq!(
+                db.db
+                    .query_row(
+                        "SELECT count(*) FROM graph_nodes WHERE vec=?",
+                        [original],
+                        |r| r.get::<_, usize>(0)
+                    )
+                    .unwrap(),
+                4
+            );
+        }
+    }
 }
