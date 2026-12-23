@@ -88,3 +88,8 @@ and [Cognee](https://github.com/topoteretes/cognee) informed our checks for
 project boundaries and source references.
 
 Mima is open source under the [MIT License](https://github.com/petolofsson/mima/blob/v1.0.0/LICENSE).
+
+## Benchmark
+
+See [how Mima compares with Graphiti, Cognee, Mem0, Hindsight and Markdown search](BENCHMARK.md)
+on finding the right decisions and getting a fix right on the first attempt.
