@@ -4,7 +4,16 @@ use serde_json::json;
 use std::fs;
 
 #[test]
-fn linked_cwd_guards_request_import_and_wait() {
+fn older_agents_can_still_opt_out_of_copying() {
+    use mima_mcp::validate;
+    let args = json!({"prompt":"Which gateway?", "copy":false});
+    validate("mima_ask", &args).unwrap();
+    assert!(validate("mima_ask", &json!({"prompt":"Which gateway?", "copy":true})).is_err());
+    assert!(validate("mima_wait", &json!({})).is_err());
+}
+
+#[test]
+fn linked_cwd_guards_request_import_and_read() {
     let dir = std::env::temp_dir().join(format!("mima-scope-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     fs::create_dir(dir.join(".git")).unwrap();
@@ -37,17 +46,17 @@ fn linked_cwd_guards_request_import_and_wait() {
         "mcp",
     )
     .unwrap();
-    let wait = json!({"cwd":dir,"request_id":id,"timeout":1});
+    let read = json!({"cwd":dir,"id":id});
     assert!(matches!(
-        dispatch(&mut engine, &mut db, "mima_wait", &wait, "mcp"),
+        dispatch(&mut engine, &mut db, "mima_read", &read, "mcp"),
         Err(Error::Missing(_))
     ));
     let beta = dir.join("beta");
     fs::create_dir_all(beta.join(".git")).unwrap();
     db.link(&beta, "beta").unwrap();
-    let wait = json!({"cwd":beta,"request_id":id,"timeout":1});
-    let matched = dispatch(&mut engine, &mut db, "mima_wait", &wait, "mcp").unwrap();
-    assert_eq!(matched["report_id"], saved["report_id"]);
+    let read = json!({"cwd":beta,"id":id});
+    let matched = dispatch(&mut engine, &mut db, "mima_read", &read, "mcp").unwrap();
+    assert_eq!(matched["reports"][0]["id"], saved["report_id"]);
     let duplicate = dispatch(
         &mut engine,
         &mut db,

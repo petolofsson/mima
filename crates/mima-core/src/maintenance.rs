@@ -91,6 +91,7 @@ impl Mima {
                 "restore requires a distinct backup and an installed destination".into(),
             ));
         }
+        // Older versions can still have a listener writing to this library.
         let mut lock = path.as_os_str().to_owned();
         lock.push(".listen.lock");
         let guard = fs::OpenOptions::new()

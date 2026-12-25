@@ -418,7 +418,7 @@ fn action(
         };
         return json!({"action":"ask","id":null,"title":"nothing is waiting on you",
             "why":"every report is reviewed and every decision is implemented and verified",
-            "commands":[format!("mima ask{target} --prompt-file question.md --copy")]});
+            "commands":[format!("mima ask{target} --prompt-file question.md")]});
     };
     let id = field(item, "id");
     let (action, why, commands) = match field(item, "kind") {
@@ -457,12 +457,8 @@ fn action(
             "get_answer",
             "you asked this but no answer has been imported yet".to_owned(),
             vec![
-                format!(
-                    "mima read {id}   # shows the prompt to paste into a browser AI, with its Mima-Request lines"
-                ),
-                format!(
-                    "mima import --request {id}   # reads the reply from the clipboard after you copy it"
-                ),
+                format!("mima read {id}"),
+                format!("mima import answer.md --request {id} --yes"),
             ],
         ),
     };

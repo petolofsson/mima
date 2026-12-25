@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(dir=root/'target/tmp') as folder:
     run('init')
     run('setup','project','link','alpha')
     run('init',fail=True)
-    req=run('ask','--prompt-file','-','--no-copy',body='When should we retry?')['request_id']
+    req=run('ask','--prompt-file','-',body='When should we retry?')['request_id']
     assert run('next','--compact')['next']['id']==req
     body=f'Mima-Request-Start: {req}\n# Retry\nCafé 東京\n<!-- invisible -->\nMima-Tags: retry, payments\nMima-Request-End: {req}'
     args=['import','-','--request',req,'--yes']
@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory(dir=root/'target/tmp') as folder:
         messages.append({'jsonrpc':'2.0','id':len(messages),'method':'tools/call','params':{'name':'mima_search','arguments':args}})
     result=subprocess.run([binary,'--db',db,'mcp'],input='bad\n'+'\n'.join(map(json.dumps,messages))+'\n',text=True,cwd=repo,capture_output=True,check=True)
     err,init,tools,ok,bad,mismatch=map(json.loads,result.stdout.splitlines())
-    assert err['error']['code']==-32700 and len(tools['result']['tools'])==7
+    assert err['error']['code']==-32700 and len(tools['result']['tools'])==6
     assert json.loads(ok['result']['content'][0]['text'])['items'][0]['id']==new
     assert bad['result']['isError'] and mismatch['result']['isError']
     created=decisions.decide(c,project='alpha',choice='Inventory: lock reservations',rationale='avoid races',reports=[],supersedes=None,actor='reference')

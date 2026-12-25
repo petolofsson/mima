@@ -33,7 +33,7 @@ enum Command {
     Init,
     /// Validate the database and search indexes.
     Check,
-    /// Serve the seven Mima tools over stdio.
+    /// Serve the Mima tools over stdio.
     Mcp,
     Setup {
         #[command(subcommand)]
@@ -92,14 +92,13 @@ enum Command {
         prompt_file: Option<PathBuf>,
         #[arg(long)]
         question: Option<String>,
-        #[arg(long, conflicts_with = "no_copy")]
-        copy: bool,
-        #[arg(long)]
+        // Accept older agent instructions that explicitly opted out.
+        #[arg(long, hide = true)]
         no_copy: bool,
     },
-    /// Import an answer from a file, stdin (-), or the clipboard.
+    /// Import an answer from a file or stdin (-).
     Import {
-        file: Option<PathBuf>,
+        file: PathBuf,
         #[arg(long, conflicts_with = "latest")]
         request: Option<String>,
         #[arg(long)]
@@ -108,14 +107,6 @@ enum Command {
         provider: Option<String>,
         #[arg(long)]
         yes: bool,
-    },
-    #[command(hide = true)]
-    Listen,
-    /// Wait for a marked clipboard answer.
-    Wait {
-        request_id: Option<String>,
-        #[arg(long,default_value_t=1800,value_parser=clap::value_parser!(u64).range(1..))]
-        timeout: u64,
     },
     Decision {
         #[command(subcommand)]
@@ -508,8 +499,7 @@ impl Cli {
                 text,
                 prompt_file,
                 question,
-                copy,
-                no_copy,
+                no_copy: _,
             } => {
                 let prompt = match (text, prompt_file) {
                     (Some(t), _) => t,
@@ -519,16 +509,10 @@ impl Cli {
                     (_, p) => String::from_utf8(bytes(p.as_deref().unwrap_or(Path::new("-")))?)
                         .map_err(|_| invalid("expected UTF-8 prompt"))?,
                 };
-                let copy = copy
-                    || (!no_copy
-                        && !self.json
-                        && std::io::stdout().is_terminal()
-                        && std::io::stderr().is_terminal());
                 db.ask_with(
                     resolve(&db)?.as_deref(),
                     &prompt,
                     question.as_deref(),
-                    copy,
                     actor,
                 )?
             }
@@ -539,16 +523,16 @@ impl Cli {
                 yes,
                 latest,
             } => {
-                let body = file.as_deref().map(bytes).transpose()?;
-                let source = match file.as_deref().and_then(Path::to_str) {
-                    None => "<clipboard>",
+                let body = bytes(&file)?;
+                let source = match file.to_str() {
                     Some("-") => "<stdin>",
-                    Some(s) => s,
+                    Some(name) => name,
+                    None => "<file>",
                 };
                 let mut r = db.capture_bytes(
                     if general { Some("") } else { project },
                     request.as_deref(),
-                    body.as_deref(),
+                    Some(&body),
                     source,
                     provider.as_deref(),
                     latest,
@@ -559,11 +543,6 @@ impl Cli {
                 mima_mcp::refresh_saved(&mut engine, &mut db, &mut r);
                 evidence(r)
             }
-            Command::Listen => db.listen(actor)?,
-            Command::Wait {
-                request_id,
-                timeout,
-            } => db.wait(request_id.as_deref(), timeout, actor)?,
             Command::Decision { cmd } => match cmd {
                 Decision::Add {
                     input,

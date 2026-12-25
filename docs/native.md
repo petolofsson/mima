@@ -35,7 +35,7 @@ Keep an Engine alive across tasks to reuse the encoder. Pass the repository and 
 
 - [mima-core](../crates/mima-core/src) owns storage, retrieval, evidence and workflows.
 - [mima-cli](../crates/mima-cli/src) provides the JSON CLI. Run `mima-rs --help` for the supported subset.
-- [mima-mcp](../crates/mima-mcp/src) serves seven tools through `mima-rs --db PATH mcp`. Use a scratch database and provide an absolute cwd for project operations.
+- [mima-mcp](../crates/mima-mcp/src) serves six tools through `mima-rs --db PATH mcp`. Use a scratch database and provide an absolute cwd for project operations.
 
 ## Optional local embeddings
 

@@ -288,14 +288,24 @@ mima read "<decision-id>" --json
 
 ### Use research and verification tools
 
-Use `mima_ask` to register a research question, `mima_import` to save a report,
-and `mima_wait` to wait for a marked reply. On supported desktops, a request
-can start a background clipboard listener even if you disable copying.
-Set `MIMA_NO_LISTEN=1` in both environments to disable automatic listening.
-On Linux, install a clipboard tool such as `wl-clipboard` or `xclip`.
-On macOS, Mima uses the built-in `pbcopy` and `pbpaste` commands. If macOS
-asks for permission to paste, allow it or save the reply to a file and
-use `mima import`.
+Use `mima_ask` to register a research question. Pass the returned `request_id`
+and the full reply as `content` to `mima_import`. To check which reports
+belong to a request, pass its ID to `mima_read`.
+
+From the CLI, save the reply as `answer.md` and replace `<request-id>` with
+the ID from `mima ask`. Check the ID before you confirm the import with `--yes`.
+
+```sh
+mima import answer.md --request "<request-id>" --yes
+```
+
+To enter the reply yourself, replace `answer.md` with `-`. Paste the reply
+into the terminal, then press Enter and Ctrl+D.
+
+If you installed the v2.0.2 release above, it can still access the clipboard.
+Set `MIMA_NO_LISTEN=1` in the CLI and MCP environments and use `--no-copy`
+or `copy=false` when you register a question. Newer source builds use direct
+imports only.
 
 Use `mima_decision` to review reports, record decisions, link changes, and
 record test results. Keep the `untrusted_evidence` labels. Avoid printing
@@ -361,7 +371,7 @@ keep the same database. Restart your agent.
 > since the backup. You can switch back to Python without restoring a backup.
 
 For recovery, replace `<backup-file>` with the path to your backup. Stop
-clipboard listeners and other programs that write to Mima before you restore.
+all programs that write to Mima before you restore.
 
 ```sh
 mima library restore "<backup-file>" --yes
@@ -376,8 +386,8 @@ If the original file is missing, validate the backup with
 The [native Mac checks](https://github.com/petolofsson/mima/actions/runs/51391281461/attempts/2)
 covered Apple Silicon on macOS 26.7.3 and Intel on macOS 15.8.3. On both
 systems, we built `v2.0.0` with default features and verified CLI and MCP
-search, backup, and restore. We also tested local BGE embeddings and
-clipboard capture on the [test branch](https://github.com/petolofsson/mima/tree/e13b97fd92c461886a3f04759be1c06539c35723).
+search, backup, and restore. We also tested local BGE embeddings on
+the [test branch](https://github.com/petolofsson/mima/tree/e13b97fd92c461886a3f04759be1c06539c35723).
 That branch adjusts the `reject_lossy_project_roots` test because macOS can
 reject an invalid filename before the test calls Mima.
 

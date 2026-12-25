@@ -46,6 +46,10 @@ pub fn validate(name: &str, a: &Value) -> Result<()> {
         .as_object()
         .ok_or_else(|| invalid("expected arguments object"))?
     {
+        // Older agent instructions explicitly passed copy=false.
+        if name == "mima_ask" && k == "copy" && v == false {
+            continue;
+        }
         let p = &schema["properties"][k];
         let ok = match p["type"].as_str() {
             Some("string") => v.is_string(),
@@ -89,7 +93,7 @@ pub fn dispatch(
                 }
                 Some(p.to_owned())
             }
-            None if name == "mima_wait" || name == "mima_import" => None,
+            None if name == "mima_import" => None,
             None => db.project_at(&cwd)?,
         },
         "general" | "all"
@@ -124,26 +128,7 @@ pub fn dispatch(
             flag("outline_only"),
             opt("section"),
         )?,
-        "mima_ask" => db.ask_with(
-            p,
-            req("prompt")?,
-            None,
-            a["copy"].as_bool().unwrap_or(true),
-            actor,
-        )?,
-        "mima_wait" => {
-            if let (Some(_), Some(id)) = (opt("cwd"), opt("request_id"))
-                && let Some(linked) = db.project_at(&cwd)?
-            {
-                db.require_scope(&id.trim().to_ascii_lowercase(), Some(&linked))?;
-            }
-            db.wait_at(
-                &cwd,
-                opt("request_id"),
-                a["timeout"].as_u64().unwrap_or(1800),
-                actor,
-            )?
-        }
+        "mima_ask" => db.ask(p, req("prompt")?, actor)?,
         "mima_import" => {
             let selected = if scope == "general" { Some("") } else { p };
             let request = opt("request_id");
@@ -241,7 +226,6 @@ pub fn refresh_saved(engine: &mut Engine, db: &mut Mima, out: &mut Value) {
 pub fn failure(e: &Error) -> Value {
     let (exit, code) = match e {
         Error::RepoNotLinked { .. } => (3, "repo_not_linked"),
-        Error::Missing(s) if s.starts_with("timeout:") => (3, "timeout"),
         Error::Missing(_) => (3, "not_found"),
         Error::Conflict(s) if s.starts_with("import needs confirmation") => {
             (4, "confirmation_required")

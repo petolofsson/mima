@@ -92,10 +92,7 @@ fn drafts_duplicates_and_raw_bytes() {
         Err(Error::Conflict(_))
     ));
     assert_eq!(db.raw_report(key).unwrap()["reviewed_by"], "reviewer");
-    assert_eq!(
-        db.wait(Some(id), 1, "agent").unwrap()["status"],
-        "already_imported"
-    );
+    assert_eq!(db.read_request(id).unwrap()["reports"][0]["id"], key);
     let another = db
         .capture(
             None,
@@ -111,32 +108,17 @@ fn drafts_duplicates_and_raw_bytes() {
 }
 
 #[test]
-fn isolated_clipboard() {
+fn direct_import_with_legacy_and_fenced_markers() {
     if std::env::var_os("CAPTURE_FIXTURE").is_none() {
         let scratch = Scratch::new();
         let dir = &scratch.0;
         fs::create_dir_all(dir.join(".config/mima")).unwrap();
         fs::write(dir.join(".config/mima/previous-name"), "older").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        for (tool, script) in [
-            ("wl-paste", "/usr/bin/touch \"$HOME/unwanted\""),
-            ("xclip", "exit 0"),
-            ("xsel", "/bin/cat \"$HOME/answer\""),
-            ("wl-copy", "/bin/cat > \"$HOME/prompt\""),
-        ] {
-            let path = dir.join(tool);
-            fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        }
         assert!(
             Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "isolated_clipboard"])
+                .args(["--exact", "direct_import_with_legacy_and_fenced_markers"])
                 .env("CAPTURE_FIXTURE", "1")
-                .env("PATH", dir)
                 .env("HOME", dir)
-                .env("MIMA_NO_LISTEN", "1")
-                .env("XDG_SESSION_TYPE", "wayland")
-                .env("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")
                 .current_dir(dir)
                 .status()
                 .unwrap()
@@ -145,33 +127,26 @@ fn isolated_clipboard() {
         return;
     }
     let mut db = Mima::create("isolated.db").unwrap();
-    let req = db
-        .ask_with(None, "Choose architecture", Some("Question"), true, "agent")
-        .unwrap();
-    assert_eq!(req["listening"], false);
-    assert_eq!(
-        req["paste_ready_prompt"],
-        fs::read_to_string("prompt").unwrap()
-    );
+    let req = db.ask(None, "Choose architecture", "agent").unwrap();
     let key = req["request_id"].as_str().unwrap();
-    fs::write(
-        "answer",
-        format!("> **Older—Request-Start:** {key}\nUse a single process."),
-    )
-    .unwrap();
-    let result = db.wait(Some(key), 2, "agent").unwrap();
-    assert_eq!(result["status"], "imported");
-    assert_eq!(result["looks_cut_off"], true);
-    assert!(!std::path::Path::new("unwanted").exists());
+    assert!(matches!(
+        db.capture(None, Some(key), None, None, false, true, "agent"),
+        Err(Error::Invalid(_))
+    ));
+    let answer = format!("> **Older—Request-Start:** {key}\nUse a single process.");
+    let result = db
+        .capture(None, None, Some(&answer), None, false, false, "agent")
+        .unwrap();
+    assert_eq!(result["request_id"], key);
+    assert_eq!(result["target"]["looks_cut_off"], true);
     let req = db.ask(None, "More questions", "agent").unwrap();
     let key = req["request_id"].as_str().unwrap();
-    fs::write(
-        "answer",
-        format!("~~~\nMima-Request: {key}\n~~~\nMore evidence."),
-    )
-    .unwrap();
-    let result = db.listen("agent").unwrap();
-    assert_eq!(result["imported"].as_array().unwrap().len(), 1);
+    let answer = format!("~~~\nMima-Request: {key}\n~~~\nMore evidence.");
+    let result = db
+        .capture(None, None, Some(&answer), None, false, false, "agent")
+        .unwrap();
+    assert_eq!(result["request_id"], key);
+    assert_eq!(result["target"]["matched_by"], "marker");
 }
 
 #[test]

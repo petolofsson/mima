@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(dir=root / 'target/tmp') as folder:
         return json.loads(r['content'][0]['text'])
 
     assert rpc('initialize',protocolVersion='2025-03-26')['serverInfo']['name']=='mima-rs'
-    assert len(rpc('tools/list')['tools'])==7
+    assert len(rpc('tools/list')['tools'])==6
     assert call('next',compact=True)==status
     choice='Detached rehearsal: compare storage engines'
     d=dict(choice=choice,rationale='Preserve rollback after an engine change.',reports=[])
@@ -76,14 +76,14 @@ with tempfile.TemporaryDirectory(dir=root / 'target/tmp') as folder:
     assert cli('library','backup',str(tmp/'rollback.db'),python=True)['integrity']=='ok'
     before=cli('library','backup',str(tmp/'native.db'))
     assert before['integrity']=='ok'
-    prompt=call('ask',prompt='Detached rehearsal correctness?',copy=False)
+    prompt=call('ask',prompt='Detached rehearsal correctness?')
     request=prompt['request_id']
     assert request in prompt['paste_ready_prompt']
     body=f'Mima-Request-Start: {request}\n# Results\nA detached check.\nMima-Request-End: {request}'
     imported=call('import',request_id=request,content=body,findings=['Draft result'])
     report=imported['report_id']
     assert imported['draft_digest']['findings']==['Draft result']
-    assert call('wait',request_id=request,timeout=1)['report_id']==report
+    assert call('read',id=request)['reports'][0]['id']==report
     assert 'A detached check' in call('read',id=report,section='Results')['content']
     import base64
     assert base64.b64decode(cli('read',report,'--raw')['raw_base64'])==body.encode()
@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory(dir=root / 'target/tmp') as folder:
     assert Path(restored['previous_db_saved_as']).exists()
     assert call('read',id=revised['decision_id'])['status']=='active'
     call('read',id=report,fail=True)
-    print('PASS: Python-free native CLI and seven MCP calls, drafts, review, raw data, pending, setup, trace, saved verification, restore')
+    print('PASS: Python-free native CLI and six MCP tools, drafts, review, raw data, pending, setup, trace, saved verification, restore')
     db.rename(tmp/'original.db')
     shutil.copyfile(tmp/'rollback.db',db)
     assert 'database changed' in call('decision',action='add',supersedes='none',fail=True,**d)['error']['message']

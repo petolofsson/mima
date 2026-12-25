@@ -13,9 +13,9 @@ or the operation requires a CLI-only option. Use the existing project and librar
 
 - Use `mima_next`, `mima_search`, and `mima_read` for status, search, and reading.
   For reports, use `outline_only`, `section`, or `offset` as needed.
-- Pass the research brief as `prompt` to `mima_ask` with `copy=false`. Use `mima_import`
+- Pass the research brief as `prompt` to `mima_ask`. Use `mima_import`
   with the full answer as `content` and the `request_id`. For a standalone report, pass its
-  `project` explicitly. Use `mima_wait` when clipboard capture was requested.
+  `project` explicitly.
 - Use `mima_decision` with action `review`, `add`, `implement`, or `verify` to record
   results. Use the CLI for command-backed verification and `mima pending`.
 
@@ -42,12 +42,10 @@ or the operation requires a CLI-only option. Use the existing project and librar
    assumptions each marked [unverified], and what a good answer contains (concrete trade-offs,
    sources for factual claims, a closing section on what is still uncertain). Give context and
    constraints, not instructions on how to think. Register the brief with `mima_ask` or
-   `mima ask --prompt-file <file> --no-copy --json`. Use the returned `paste_ready_prompt`
+   `mima ask --prompt-file <file> --json`. Use the returned `paste_ready_prompt`
    for the browser handoff. If the owner runs the research, give them the prepared Markdown file.
    When the answer arrives, check for an existing report for the request, then import the full
    reply if needed with `mima_import` or `mima import <file> --request <req_id> --yes`.
-   If the owner requests clipboard capture, use `--copy` (or `copy=true` with MCP) and wait
-   for that request with `mima_wait` or `mima wait <req_id> --json`.
    Read and review the imported report as in step 1.
    Look up narrow facts yourself (a flag, a version, a release note, an issue, a docs page);
    research that shapes a decision or needs a survey of sources goes through `mima ask`.

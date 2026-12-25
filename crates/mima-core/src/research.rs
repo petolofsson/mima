@@ -355,33 +355,9 @@ impl Mima {
         Ok(earlier)
     }
     pub fn ask(&mut self, project: Option<&str>, prompt: &str, actor: &str) -> Result<Value> {
-        let mut out = self.register(project, prompt, None, actor)?;
-        out["copied"] = json!(false);
-        Ok(out)
+        self.ask_with(project, prompt, None, actor)
     }
     pub fn ask_with(
-        &mut self,
-        project: Option<&str>,
-        text: &str,
-        question: Option<&str>,
-        copy: bool,
-        actor: &str,
-    ) -> Result<Value> {
-        let mut out = self.register(project, text, question, actor)?;
-        out["listening"] = json!(self.start_listener(actor));
-        if copy {
-            let tool = capture::copy(out["paste_ready_prompt"].as_str().unwrap());
-            out["copy_tool"] = json!(tool);
-            out["copied"] = json!(tool.is_some());
-            if tool.is_none() {
-                out["warnings"] = json!([
-                    "no clipboard tool found (tried wl-copy, xclip, xsel, pbcopy); copy the prompt manually"
-                ])
-            }
-        }
-        Ok(out)
-    }
-    fn register(
         &mut self,
         project: Option<&str>,
         prompt: &str,
@@ -506,11 +482,7 @@ impl Mima {
             project,
             request,
             body.map(str::as_bytes),
-            if body.is_some() {
-                "<stdin>"
-            } else {
-                "<clipboard>"
-            },
+            "<stdin>",
             provider,
             latest,
             yes,
@@ -534,11 +506,7 @@ impl Mima {
             project,
             request,
             body.map(str::as_bytes),
-            if body.is_some() {
-                "<stdin>"
-            } else {
-                "<clipboard>"
-            },
+            "<stdin>",
             provider,
             latest,
             yes,
@@ -582,18 +550,9 @@ impl Mima {
         {
             return Err(Error::Invalid("give exactly one import target".into()));
         }
-        let clipboard;
-        let data = if let Some(data) = body {
-            data
-        } else {
-            clipboard = capture::paste(false).ok_or_else(|| {
-                Error::Invalid(
-                    "no clipboard tool found: give a FILE, or - to read the answer from stdin"
-                        .into(),
-                )
-            })?;
-            &clipboard
-        };
+        let data = body.ok_or_else(|| {
+            Error::Invalid("give a file or - to read the answer from stdin".into())
+        })?;
         if data.len() > MAX {
             return Err(Error::Invalid("input too large".into()));
         }
@@ -628,7 +587,10 @@ impl Mima {
                 if cwd.is_none() {
                     p = self.project_at(&std::env::current_dir()?)?;
                 }
-                let mut waiting = self.waiting(p.as_deref())?;
+                let mut waiting = self.db.prepare(
+                    "SELECT id FROM requests WHERE ingestion_state='awaiting_report' AND project_slug IS ? LIMIT 2"
+                )?.query_map([p.as_deref()], |row| row.get::<_, String>(0))?
+                  .collect::<rusqlite::Result<Vec<_>>>()?;
                 if waiting.len() == 1 {
                     matched = "only_waiting_request";
                     req = waiting.pop()

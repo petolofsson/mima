@@ -117,7 +117,7 @@
   },
   {
     "name": "mima_ask",
-    "description": "Register a research brief, copy paste-ready prompt to clipboard, and start listener.",
+    "description": "Register a research brief and return the prepared prompt and request ID.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -135,10 +135,6 @@
             "general"
           ]
         },
-        "copy": {
-          "type": "boolean",
-          "description": "Copy prompt to clipboard (default: true)."
-        },
         "cwd": {
           "type": "string",
           "description": "Working directory of the git repo."
@@ -147,29 +143,6 @@
       "required": [
         "prompt"
       ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "mima_wait",
-    "description": "Wait for a copied browser-AI answer to be imported (or import if already copied).",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "request_id": {
-          "type": "string",
-          "description": "Optional req_* ID (default: any waiting)."
-        },
-        "timeout": {
-          "type": "integer",
-          "minimum": 1,
-          "description": "Timeout in seconds (default: 1800)."
-        },
-        "cwd": {
-          "type": "string",
-          "description": "Working directory of the git repo."
-        }
-      },
       "additionalProperties": false
     }
   },
