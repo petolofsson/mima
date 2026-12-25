@@ -32,10 +32,10 @@ Mima starts with keyword search alone, so you can try it without a model.
 
 ## Install from source
 
-Download the source for Mima 2.0.0 and open its directory.
+Download the source for Mima 2.0.1 and open its directory.
 
 ```sh
-git clone --branch v2.0.0 https://github.com/petolofsson/mima.git
+git clone --branch v2.0.1 https://github.com/petolofsson/mima.git
 cd mima
 ```
 
@@ -50,7 +50,7 @@ mima --version
 Check that the version matches this output.
 
 ```text
-mima 2.0.0
+mima 2.0.1
 ```
 
 If you see another version or your shell cannot find Mima, try
@@ -253,9 +253,9 @@ To read the full research and verification instructions without editing any
 files, run `mima setup agent --print`.
 
 If you prefer Mima to manage the instructions, run `mima setup agent` instead
-of pasting the rule above. The v2.0.0 release writes the full instructions.
-The development version writes a short section that tells your agent how to
-open the full instructions when needed. Review `AGENTS.md` before committing.
+of pasting the rule above. Mima adds a short section to `AGENTS.md` that
+tells your agent how to open the full instructions when needed. Review the
+changes before committing.
 
 ### Configure MCP
 
