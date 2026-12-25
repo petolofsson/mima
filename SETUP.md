@@ -168,7 +168,8 @@ mima library backup "$HOME/mima-before-embeddings.db"
 1. Save `tokenizer.json` and `model_optimized.onnx` from
    [Qdrant's BGE Small English model](https://huggingface.co/Qdrant/bge-small-en-v1.5-onnx-Q/tree/aa8f8b060edb00e03bfdd08813a2949946c8ba55)
    together in one directory. Mima loads these files from disk. Use trusted
-   sources and check the [tested versions](docs/compatibility.md#repeat-the-checks).
+   sources. The Linux [migration checks](#rust-migration-checks) used this
+   model revision with ONNX Runtime 1.32.0.
 
 1. Replace `<runtime-file>` with the full path to the shared library and
    `<model-directory>` with the full path to the folder containing both model files.
@@ -288,6 +289,11 @@ mima read "<decision-id>" --json
 
 ### Use research and verification tools
 
+The v2.0.2 release can access the clipboard. Before asking a question,
+set `MIMA_NO_LISTEN=1` in the CLI and MCP environments and pass `--no-copy`
+in the CLI or `copy=false` in MCP. Commit `0124795` removed the clipboard
+workflow from the source.
+
 Use `mima_ask` to register a research question. Pass the returned `request_id`
 and the full reply as `content` to `mima_import`. To check which reports
 belong to a request, pass its ID to `mima_read`.
@@ -301,11 +307,6 @@ mima import answer.md --request "<request-id>" --yes
 
 To enter the reply yourself, replace `answer.md` with `-`. Paste the reply
 into the terminal, then press Enter and Ctrl+D.
-
-If you installed the v2.0.2 release above, it can still access the clipboard.
-Set `MIMA_NO_LISTEN=1` in the CLI and MCP environments and use `--no-copy`
-or `copy=false` when you register a question. Newer source builds use direct
-imports only.
 
 Use `mima_decision` to review reports, record decisions, link changes, and
 record test results. Keep the `untrusted_evidence` labels. Avoid printing
@@ -391,12 +392,53 @@ the [test branch](https://github.com/petolofsson/mima/tree/e13b97fd92c461886a3f0
 That branch adjusts the `reject_lossy_project_roots` test because macOS can
 reject an invalid filename before the test calls Mima.
 
-Use `mima-rs` only with disposable databases. See the [native integration guide](docs/native.md)
-and [migration checks](docs/acceptance.md) for development and Python comparisons.
-
 To test both builds, run the following commands in the Mima source directory.
 
 ```sh
 cargo test --locked --workspace
 cargo test --locked --workspace --all-features
 ```
+
+### Integrate a Rust harness
+
+The [native example](crates/mima-core/examples/task_context.rs) checks the
+linked project before fetching status and decisions. Run it from the source
+directory. Use the trial CLI `mima-rs` only with disposable databases.
+
+```sh
+(
+  set -e
+  scratch=$(mktemp -d)
+  export MIMA_DB="$scratch/demo.db"
+  git init -q "$scratch/shop"
+  cargo build --locked --bin mima-rs --target-dir target
+  bin="$PWD/target/debug/mima-rs"
+  "$bin" --db "$MIMA_DB" init
+  (cd "$scratch/shop" && "$bin" --db "$MIMA_DB" setup project link shop)
+  "$bin" --db "$MIMA_DB" decision add --project shop \
+    --choice "Reuse the payment key" --rationale "Prevent duplicate charges"
+  cargo run --locked --example task_context -- "$MIMA_DB" "$scratch/shop" shop payment
+)
+```
+
+Supply the repository and expected project from trusted configuration.
+Stop on a mismatch. Preserve warnings, evidence IDs and trust labels.
+Read the evidence before acting. An empty result gives no assurance that
+an action is safe. Reuse an `Engine` across tasks to keep the encoder loaded.
+
+### Rust migration checks
+
+In December 2026, Rust matched Python's ordered IDs on 274 replayed searches.
+Those cases guided fixes. They measure agreement and cannot establish
+production accuracy. The [peer benchmark](BENCHMARK.md) used Python.
+
+To repeat the checks, use a disposable checkout of the `v2.0.2` tag with
+full history. It retains the seven MCP tools used in the migration rehearsal.
+Reruns with a different binary or reader are new observations. The
+[migration archive](https://github.com/petolofsson/mima/tree/e82be39940b25b37bfcfad58052b8a54b67aac30/docs)
+contains the reference environment and CLI inventory (`compatibility.md`),
+replay instructions and binary hashes (`acceptance.md`), regression cases
+(`python-parity.md`) and rollback checks (`deployment.md`).
+If you regenerate the Python inventory, run `mkdir -p docs` first. Use
+`tests/reference.py` only in a disposable copy. It also overwrites the MCP
+tool definitions and database schema source.

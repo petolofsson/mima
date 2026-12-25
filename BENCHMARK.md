@@ -1,6 +1,6 @@
 # Mima compared with other local memory systems
 
-This study measured the Python implementation. The [Rust compatibility checks](docs/compatibility.md) compare behavior and do not rerun this competition.
+This study measured the Python implementation. The [Rust migration checks](SETUP.md#rust-migration-checks) compare behavior and do not rerun this competition.
 
 **Benchmark run on 21 December 2026** · Local development trials, Stockholm time
 
