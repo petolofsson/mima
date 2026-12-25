@@ -8,7 +8,7 @@ export HOME="$tmp" XDG_DATA_HOME="$tmp/data" MIMA_NO_LISTEN=1 MIMA_NO_EMBED=1
 unset MIMA_DB
 git init -q "$tmp/shop"
 cd "$tmp/shop"
-test "$("$bin" --version)" = 'mima 2.0.1'
+test "$("$bin" --version)" = 'mima 2.0.2'
 "$bin" init
 "$bin" setup project link shop
 echo '{"choice":"Checkout: reuse the payment key","rationale":"Prevent duplicate orders"}' |

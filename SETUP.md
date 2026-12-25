@@ -32,10 +32,10 @@ Mima starts with keyword search alone, so you can try it without a model.
 
 ## Install from source
 
-Download the source for Mima 2.0.1 and open its directory.
+Download the source for Mima 2.0.2 and open its directory.
 
 ```sh
-git clone --branch v2.0.1 https://github.com/petolofsson/mima.git
+git clone --branch v2.0.2 https://github.com/petolofsson/mima.git
 cd mima
 ```
 
@@ -50,7 +50,7 @@ mima --version
 Check that the version matches this output.
 
 ```text
-mima 2.0.1
+mima 2.0.2
 ```
 
 If you see another version or your shell cannot find Mima, try
