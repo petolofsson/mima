@@ -1,6 +1,6 @@
 use super::*;
 use rusqlite::params;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[path = "verification.rs"]
 mod verification;
@@ -227,25 +227,35 @@ impl Mima {
                 LEFT JOIN verifications v ON v.rowid=(SELECT rowid FROM verifications
                     WHERE implementation_id=i.id ORDER BY verified_at DESC,rowid DESC LIMIT 1)
                 WHERE ?1 IS NULL OR d.project_slug=?1 ORDER BY d.created_at,d.rowid")?;
-            for row in stmt.query_map([project], object)? {
-                let mut d = row?;
-                d["implemented"] = json!(d["verification_status"] != "not_implemented");
-                if d["status"] == "active" {
-                    age(&tx, &mut aging, &d, "active_decision")?;
-                    if field(&d, "rationale").is_empty() {
-                        remove(&mut d, "rationale")
+            let scan = stmt
+                .query_map([project], object)?
+                .try_for_each(|row| -> Result<()> {
+                    let mut d = row?;
+                    d["implemented"] = json!(d["verification_status"] != "not_implemented");
+                    if d["status"] == "active" {
+                        age(&tx, &mut aging, &d, "active_decision")?;
+                        if field(&d, "rationale").is_empty() {
+                            remove(&mut d, "rationale")
+                        } else {
+                            d["rationale"] = json!(shorten(field(&d, "rationale"), 160))
+                        }
                     } else {
-                        d["rationale"] = json!(shorten(field(&d, "rationale"), 160))
+                        remove(&mut d, "rationale");
                     }
-                } else {
-                    remove(&mut d, "rationale");
-                    d["replaced_by"] = views::replacement(&tx, field(&d, "id"))?;
-                }
-                decisions.push(d)
+                    decisions.push(d);
+                    Ok(())
+                });
+            // A lookup for an earlier record can fail before a later row is decoded.
+            // On a scan error, replay just those lookups in their original order.
+            if let Err(error) = scan {
+                fill_replacements(&tx, None, &mut decisions)?;
+                return Err(error);
             }
+            fill_replacements(&tx, project, &mut decisions)?;
         }
         let next = action(
             items.first().or(waiting.as_ref()),
+            &decisions,
             project,
             general,
             from_repo,
@@ -274,6 +284,67 @@ impl Mima {
         sanitize(&mut out);
         Ok(evidence(out))
     }
+}
+
+// Resolve each chain backwards from its terminal decision. No cache outlives this snapshot.
+fn fill_replacements(
+    db: &Connection,
+    project: Option<&str>,
+    decisions: &mut [Value],
+) -> Result<()> {
+    let pending: Vec<_> = decisions
+        .iter_mut()
+        .filter(|d| d["status"] != "active")
+        .collect();
+    let mut resolved = match project.filter(|_| pending.len() > 1) {
+        // If the bulk query cannot run, use the original lookups and their diagnostics.
+        Some(project) => replacement_map(db, project).unwrap_or_default(),
+        None => HashMap::new(),
+    };
+    for d in pending {
+        let id = field(d, "id");
+        // Preserve the original cycle handling, unscoped reads and missing-link checks.
+        d["replaced_by"] = match resolved.remove(id) {
+            Some(value) => value,
+            None => views::replacement(db, id)?,
+        };
+    }
+    Ok(())
+}
+
+fn replacement_map(db: &Connection, project: &str) -> Result<HashMap<String, Value>> {
+    let mut resolved = HashMap::new();
+    let sql = "SELECT older.id, newer.id, newer.choice
+                   FROM decisions newer JOIN decisions older
+                     ON older.id = newer.supersedes_decision_id
+                    AND older.project_slug = newer.project_slug
+                   WHERE newer.project_slug = ? AND newer.supersedes_decision_id IS NOT NULL";
+    let mut stmt = db.prepare(sql)?;
+    let mut parents = HashMap::new();
+    let mut replaced = HashSet::new();
+    let mut rows = stmt.query([project])?;
+    while let Some(row) = rows.next()? {
+        let parent: String = row.get(0)?;
+        let child: String = row.get(1)?;
+        let title: String = row.get(2)?;
+        if !replaced.insert(parent.clone()) {
+            // An invalid branch has no unique terminal. Let the original lookup decide.
+            parents.clear();
+            break;
+        }
+        parents.insert(child, (parent, title));
+    }
+    for (end, (_, title)) in &parents {
+        if replaced.contains(end) {
+            continue;
+        }
+        let mut cursor = end;
+        while let Some((parent, _)) = parents.get(cursor) {
+            resolved.insert(parent.clone(), json!({"id":end,"choice":title}));
+            cursor = parent;
+        }
+    }
+    Ok(resolved)
 }
 
 fn work(db: &Connection, project: Option<&str>, general: bool, cutoff: &str) -> Result<Vec<Value>> {
@@ -321,8 +392,22 @@ fn age(db: &Connection, aging: &mut Vec<Value>, item: &Value, kind: &str) -> Res
     Ok(())
 }
 
-fn action(item: Option<&Value>, project: Option<&str>, general: bool, from_repo: bool) -> Value {
+fn action(
+    item: Option<&Value>,
+    decisions: &[Value],
+    project: Option<&str>,
+    general: bool,
+    from_repo: bool,
+) -> Value {
     let Some(item) = item else {
+        for status in ["fail", "partial"] {
+            if let Some(decision) = decisions
+                .iter()
+                .find(|d| d["status"] == "active" && d["verification_status"] == status)
+            {
+                return json!({"action":"read","id":decision["id"],"why":"Review the latest check before relying on this decision."});
+            }
+        }
         let target = if general {
             " --scope general".to_owned()
         } else {
@@ -417,14 +502,6 @@ fn summarize(out: &mut Value, decisions: &[Value], aging: &[Value]) -> bool {
         out["lookup_hint"] = json!(
             "Search several topic words together. Read applicable decisions, replacements and shared evidence before expanding. Search again for unresolved rules or gaps."
         );
-    }
-    if out["next"]["action"] == "ask" {
-        for state in ["fail", "partial"] {
-            if let Some(issue) = alerts.get(state) {
-                out["next"] = json!({"action":"read","id":issue["example_id"],"why":"Review the latest check before relying on this decision."});
-                break;
-            }
-        }
     }
     out["active_decisions"] = json!(active);
     out["alerts"] = alerts;

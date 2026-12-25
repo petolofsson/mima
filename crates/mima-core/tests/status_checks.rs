@@ -52,11 +52,13 @@ fn overview_prioritizes_work_and_respects_scope() {
     assert_eq!(compact["active_decisions"], 1);
     assert_eq!(compact["search_terms"], json!(["network"]));
     let full = db.next("shop", false).unwrap();
+    assert_eq!(full["next"], compact["next"]);
     assert_eq!(full["decisions"][0]["replaced_by"]["id"], key);
     let imp2 = db.implement(&key, "shop", "def", None, "owner").unwrap();
     let id2 = imp2["implementation_id"].as_str().unwrap();
     let compact = db.next("shop", true).unwrap();
     assert_eq!(compact["next"]["id"], id2);
+    assert_eq!(db.next("shop", false).unwrap()["next"], compact["next"]);
     assert_eq!(compact["alerts"], json!({}));
     let conn = Connection::open(scratch.0.join("library.db")).unwrap();
     conn.execute(
@@ -99,6 +101,78 @@ fn overview_prioritizes_work_and_respects_scope() {
             .unwrap()
             .contains("▼ superseded by")
     );
+}
+
+#[test]
+fn next_reviews_failed_then_partial_checks_until_they_pass() {
+    let (_scratch, mut db) = Scratch::new();
+    let first = decide(&mut db, None);
+    let second = decide(&mut db, Some("none".into()));
+    let first_impl = db.implement(&first, "shop", "abc", None, "owner").unwrap();
+    let second_impl = db.implement(&second, "shop", "def", None, "owner").unwrap();
+    let first_id = first_impl["implementation_id"].as_str().unwrap();
+    let second_id = second_impl["implementation_id"].as_str().unwrap();
+    db.verify(first_id, "partial", None, "owner").unwrap();
+    for compact in [false, true] {
+        let next = &db.next("shop", compact).unwrap()["next"];
+        assert_eq!(next["action"], "verify_implementation");
+        assert_eq!(next["id"], second_id);
+    }
+    for (implementation, status, expected) in [
+        (second_id, "fail", Some(&second)),
+        (second_id, "pass", Some(&first)),
+        (first_id, "pass", None),
+    ] {
+        db.verify(implementation, status, None, "owner").unwrap();
+        let full = db.next("shop", false).unwrap();
+        let compact = db.next("shop", true).unwrap();
+        assert_eq!(full["next"], compact["next"]);
+        assert_eq!(full["decisions"].as_array().unwrap().len(), 2);
+        assert!(compact.get("decisions").is_none());
+        if let Some(id) = expected {
+            assert_eq!(full["next"]["action"], "read");
+            assert_eq!(full["next"]["id"], *id);
+        } else {
+            assert_eq!(full["next"]["action"], "ask");
+            assert_eq!(compact["alerts"], json!({}));
+        }
+    }
+}
+
+#[test]
+fn next_ignores_checks_outside_the_active_decisions_in_scope() {
+    let (_scratch, mut db) = Scratch::new();
+    let old = decide(&mut db, None);
+    let imp = db.implement(&old, "shop", "abc", None, "owner").unwrap();
+    db.verify(
+        imp["implementation_id"].as_str().unwrap(),
+        "fail",
+        None,
+        "owner",
+    )
+    .unwrap();
+    assert_eq!(
+        db.overview(None, false, false, false).unwrap()["next"]["id"],
+        old
+    );
+    assert_eq!(
+        db.overview(None, true, false, false).unwrap()["next"]["action"],
+        "ask"
+    );
+    let current = decide(&mut db, Some(old));
+    let imp = db
+        .implement(&current, "shop", "def", None, "owner")
+        .unwrap();
+    db.verify(
+        imp["implementation_id"].as_str().unwrap(),
+        "pass",
+        None,
+        "owner",
+    )
+    .unwrap();
+    for compact in [false, true] {
+        assert_eq!(db.next("shop", compact).unwrap()["next"]["action"], "ask");
+    }
 }
 
 #[test]
@@ -154,4 +228,60 @@ fn proof_is_scoped_to_the_check() {
             .is_err()
     );
     assert!(!marker.exists());
+}
+
+#[test]
+fn overview_keeps_interleaved_replacements_distinct_across_updates() {
+    let (_scratch, mut db) = Scratch::new();
+    let a = decide(&mut db, None);
+    let b = decide(&mut db, Some("none".into()));
+    let a2 = decide(&mut db, Some(a.clone()));
+    let b2 = decide(&mut db, Some(b.clone()));
+    for round in 0..2 {
+        let current = if round == 0 {
+            a2.clone()
+        } else {
+            decide(&mut db, Some(a2.clone()))
+        };
+        let full = db.next("shop", false).unwrap();
+        let rows = full["decisions"].as_array().unwrap();
+        let replacement =
+            |id: &str| &rows.iter().find(|r| r["id"] == id).unwrap()["replaced_by"]["id"];
+        assert_eq!(replacement(&a), &current);
+        assert_eq!(replacement(&b), &b2);
+        if current != a2 {
+            assert_eq!(replacement(&a2), &current);
+        }
+        assert_eq!(db.next("shop", true).unwrap()["active_decisions"], 2);
+    }
+}
+
+#[test]
+fn overview_preserves_first_replacement_error_before_later_malformed_row() {
+    for missing_link in [false, true] {
+        let (scratch, mut db) = Scratch::new();
+        let first = decide(&mut db, None);
+        let middle = decide(&mut db, Some(first));
+        decide(&mut db, Some(middle.clone()));
+        let conn = Connection::open(scratch.0.join("library.db")).unwrap();
+        conn.execute_batch("DROP TRIGGER trg_decisions_record_immutable")
+            .unwrap();
+        conn.execute("UPDATE decisions SET choice=x'ff' WHERE id=?", [middle])
+            .unwrap();
+        if missing_link {
+            conn.execute_batch(
+                "ALTER TABLE decisions RENAME COLUMN supersedes_decision_id TO lost",
+            )
+            .unwrap();
+        }
+        for compact in [false, true] {
+            let error = db.next("shop", compact).unwrap_err().to_string();
+            let expected = if missing_link {
+                "no such column: supersedes_decision_id"
+            } else {
+                "Invalid column type Blob at index: 1, name: choice"
+            };
+            assert!(error.contains(expected), "{error}");
+        }
+    }
 }
